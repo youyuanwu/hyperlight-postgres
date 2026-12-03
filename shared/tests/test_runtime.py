@@ -386,6 +386,55 @@ class ResultTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_clean_preserves_sources_and_invokes_build_tools(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            version = root / "pg16"
+            work = version / "target/postgres-experiment"
+            kept = [work / "sources/local-edit.c", work / "postgres-patches.json",
+                    work / "postgres-native-build/GNUmakefile",
+                    work / "postgres-guest-build/GNUmakefile"]
+            removed = [work / "phase3/storage/pgdata/PG_VERSION", work / "phase3/password"]
+            for path in kept + removed:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture\n")
+            (work / "cargo").mkdir()
+            with patch.object(runtime, "HERE", root / "shared"), \
+                    patch.object(runtime, "VERSION_DIR", version), \
+                    patch.object(runtime, "run") as run:
+                runtime.clean()
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                ["cargo", "clean", "--frozen", "--manifest-path", root / "Cargo.toml",
+                 "--quiet", "--target-dir", work / "cargo"],
+                *[["make", "--silent", "--no-print-directory", "-C", work / name, "clean"]
+                  for name in ("postgres-guest-build", "postgres-native-build")],
+            ])
+            for path in kept:
+                self.assertEqual(path.read_text(), "fixture\n")
+            for path in removed:
+                self.assertFalse(path.exists())
+
+    def test_clean_propagates_tool_failures_before_deleting_databases(self):
+        for tool, directory in (("make", "postgres-native-build"), ("cargo", "cargo")):
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                version = root / "pg16"
+                work = version / "target/postgres-experiment"
+                build = work / directory
+                build.mkdir(parents=True)
+                (build / ("GNUmakefile" if tool == "make" else "artifact")).touch()
+                database = work / "phase3/storage/pgdata/PG_VERSION"
+                database.parent.mkdir(parents=True)
+                database.write_text("16\n")
+                with patch.object(runtime, "VERSION_DIR", version), \
+                        patch.object(runtime, "run",
+                                     side_effect=subprocess.CalledProcessError(1, [tool, "clean"])) as run:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        runtime.clean()
+                    self.assertEqual(run.call_args.args[0][0], tool)
+                    run.assert_called_once()
+                self.assertEqual(database.read_text(), "16\n")
+
     def test_cargo_build_settings_enforce_release_even_with_environment_overrides(self):
         with patch.dict(runtime.os.environ, {"CARGO_PROFILE_RELEASE_OPT_LEVEL": "0",
                                             "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "true",

@@ -6,10 +6,13 @@ endif
 
 .NOTPARALLEL:
 .DEFAULT_GOAL := check
-.PHONY: check
+.PHONY: check clean
 
 check:
 	$(MAKE) -C pg$(PG) check
+
+clean:
+	@python3 shared/runtime.py clean-all $(if $(filter 1,$(V)),--verbose)
 
 .DEFAULT:
 	$(MAKE) -C pg$(PG) $@

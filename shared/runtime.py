@@ -78,8 +78,9 @@ def cargo_env():
     return env
 
 
-def run(args, *, cwd=HERE, capture=False, env=None):
-    print("+", " ".join(map(str, args)), flush=True)
+def run(args, *, cwd=HERE, capture=False, env=None, verbose=True):
+    if verbose:
+        print("+", " ".join(map(str, args)), flush=True)
     return subprocess.run(list(map(str, args)), cwd=cwd, check=True, env=env,
                           text=True, stdout=subprocess.PIPE if capture else None).stdout
 
@@ -137,6 +138,54 @@ def upstream_lock():
         except BlockingIOError as error:
             raise RuntimeError("Another command is using the shared Hyperlight-Unikraft checkout") from error
         yield
+
+
+def clean(*, all_versions=False, verbose=False):
+    directories = ([path.parent for path in sorted(HERE.parent.glob("pg*/sources.toml"))]
+                   if all_versions else [VERSION_DIR])
+    artifacts = []
+    commands = []
+    cargo = ["cargo", "clean", "--frozen", "--manifest-path", HERE.parent / "Cargo.toml"]
+    make = ["make"]
+    if not verbose:
+        cargo.append("--quiet")
+        make.extend(["--silent", "--no-print-directory"])
+    for directory in directories:
+        target = directory / "target"
+        if directory.is_symlink() or target.is_symlink():
+            raise RuntimeError(f"Refusing to clean a symlinked version or target directory: {target}")
+        if not target.exists():
+            continue
+        for path in sorted(target.iterdir()):
+            if path.name == "postgres-experiment" and path.is_dir() and not path.is_symlink():
+                # Patch stamps must survive with the already-patched source trees.
+                for child in sorted(path.iterdir()):
+                    if child.name in ("sources", "postgres-patches.json"):
+                        continue
+                    if child.name in ("postgres-native-build", "postgres-guest-build") and \
+                            not child.is_symlink() and (child / "GNUmakefile").is_file():
+                        commands.append([*make, "-C", child, "clean"])
+                    elif child.name == "cargo" and not child.is_symlink() and child.is_dir():
+                        commands.append([*cargo, "--target-dir", child])
+                    else:
+                        artifacts.append(child)
+            else:
+                artifacts.append(path)
+    if all_versions:
+        target = HERE.parent / "target"
+        if target.is_dir() and not target.is_symlink():
+            commands.append([*cargo, "--target-dir", target])
+        elif target.exists() or target.is_symlink():
+            artifacts.append(target)
+    for command in commands:
+        run(command, cwd=HERE.parent, verbose=verbose)
+    for path in artifacts:
+        if verbose:
+            print(f"+ remove {path}", flush=True)
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
 
 
 def preflight(*, require_kvm=True):
@@ -515,8 +564,15 @@ def test(guest, *, prebuilt=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("preflight", "build-preflight", "fetch", "build",
-                                           "test-native", "test-native-built", "test-guest"))
-    command = parser.parse_args().command
+                                           "test-native", "test-native-built", "test-guest",
+                                           "clean", "clean-all"))
+    parser.add_argument("--verbose", action="store_true", help="Print cleanup commands and removals")
+    args = parser.parse_args()
+    command = args.command
+    if command in ("clean", "clean-all"):
+        with upstream_lock():
+            clean(all_versions=command == "clean-all", verbose=args.verbose)
+        return
     WORK.mkdir(parents=True, exist_ok=True)
     with upstream_lock(), (WORK / "phase1.lock").open("w") as lock:
         try:

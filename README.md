@@ -33,6 +33,37 @@ For direct Python commands, select the major version with `HL_PG_VERSION`:
 HL_PG_VERSION=16 python3 shared/runtime.py build-preflight
 ```
 
+## Cleaning
+
+```sh
+make clean          # All PostgreSQL versions, regardless of PG
+make -C pg16 clean  # Only PostgreSQL 16
+make clean V=1      # Verbose cleanup
+```
+
+Cleanup is quiet by default; errors remain visible.
+
+**Cleaning deletes databases and credentials**, as well as compiled binaries,
+Cargo/kernel build directories, packages, logs, and test results.
+Configured native and guest PostgreSQL builds invoke their upstream `make clean`
+targets, retaining their build configuration. Partial, unconfigured PostgreSQL
+build directories are removed.
+Rust outputs are removed with `cargo clean --frozen --target-dir ...` for each
+version's Cargo directory; root `make clean` also cleans the root Cargo target.
+Cargo cleanup does not fetch dependencies or modify lockfiles.
+Stop running demos/tests before cleaning. The shared command lock rejects
+cleanup while another repository command holds it.
+
+Downloaded archives and extracted source checkouts under
+`pg<major>/target/postgres-experiment/sources/` and `shared/target/sources/`
+are preserved, including local source edits and patch-tracking metadata.
+The shared checkout is left untouched, including its tracked embedded kernel.
+Root `make clean` also removes the root Cargo `target/` directory.
+After cleaning, run `make PG=16 setup` again to rebuild and initialize fresh
+databases (substitute the desired PostgreSQL version).
+
+## Shared runtime and version-local artifacts
+
 The Hyperlight-Unikraft checkout and its Unikraft/libelf/app-elfloader submodules
 are fetched once under `shared/target/sources/hyperlight-unikraft/`, reused by all
 local PG versions. Runtime patch stamps and an exclusive command lock live in

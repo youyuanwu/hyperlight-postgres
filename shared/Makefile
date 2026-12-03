@@ -1,5 +1,5 @@
 .NOTPARALLEL:
-.PHONY: setup preflight build-preflight fetch runtime-build process-test-native process-test-native-built process-test-guest process-test check pg-kernel pg-native pg-guest pg-package sql-test ram-demo storage-build storage-package storage-init storage-config storage-test persistent-demo recovery-test benchmark-build benchmark read-benchmark validate validate-built
+.PHONY: setup preflight build-preflight fetch clean runtime-build process-test-native process-test-native-built process-test-guest process-test check pg-kernel pg-native pg-guest pg-package sql-test ram-demo storage-build storage-package storage-init storage-config storage-test persistent-demo recovery-test benchmark-build benchmark read-benchmark validate validate-built
 
 SHARED_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 
@@ -8,6 +8,9 @@ setup:
 
 preflight build-preflight fetch:
 	python3 "$(SHARED_DIR)/runtime.py" $@
+
+clean:
+	@python3 "$(SHARED_DIR)/runtime.py" clean $(if $(filter 1,$(V)),--verbose)
 
 runtime-build:
 	python3 "$(SHARED_DIR)/runtime.py" build

@@ -1,6 +1,8 @@
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -56,6 +58,88 @@ class WiringTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=5)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unsupported PostgreSQL version", result.stderr)
+
+    def test_clean_removes_builds_and_databases_but_preserves_sources(self):
+        repository = runtime.HERE.parent
+        for selection, cleaned, verbose in (([], {"16", "17", "18", "19"}, False),
+                                            (["-C", "pg17"], {"17"}, False),
+                                            (["V=1"], {"16", "17", "18", "19"}, True),
+                                            (["-C", "pg17", "V=1"], {"17"}, True)):
+            with self.subTest(selection=selection), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "shared").mkdir()
+                (root / "Cargo.toml").write_text(
+                    '[package]\nname = "clean-fixture"\nversion = "0.1.0"\n'
+                    'edition = "2021"\n[lib]\npath = "lib.rs"\n[workspace]\n')
+                (root / "lib.rs").touch()
+                for name in ("Makefile", "shared/Makefile", "shared/runtime.py"):
+                    shutil.copy2(repository / name, root / name)
+                preserved, outputs = [], {}
+                for major in ("16", "17", "18", "19"):
+                    directory = root / f"pg{major}"
+                    directory.mkdir()
+                    shutil.copy2(repository / f"pg{major}/Makefile", directory / "Makefile")
+                    (directory / "sources.toml").write_text(f'[postgres]\nversion = "{major}.1"\n')
+                    work = directory / "target/postgres-experiment"
+                    kept = [work / "sources/postgresql.tar.bz2",
+                            work / "sources/postgres-native/source.c",
+                            work / "sources/postgres-guest/patched.c",
+                            work / "postgres-patches.json",
+                            work / "postgres-native-build/config.status",
+                            work / "postgres-guest-build/config.status"]
+                    removed = [work / "cargo/release/hluk", work / "kernel-build/kernel",
+                               work / "postgres-native-build/server.o",
+                               work / "postgres-guest-build/server.o", work / "native-pg/bin/postgres",
+                               work / "phase2/rootfs/postgres", work / "phase3/storage/pgdata/PG_VERSION",
+                               work / "phase3/password", work / "phase4/native-pgdata/PG_VERSION",
+                               work / "phase5/query-client", directory / "target/validation.log"]
+                    for path in kept + removed:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(str(path))
+                    for kind in ("native", "guest"):
+                        (work / f"postgres-{kind}-build/GNUmakefile").write_text(
+                            ".PHONY: clean\nclean:\n\trm -f server.o\n")
+                    preserved.extend(kept)
+                    outputs[major] = removed
+                preserved.extend([root / "shared/target/sources/hyperlight-unikraft/edited.rs",
+                                  root / "shared/target/unikraft-patches.json"])
+                for path in preserved[-2:]:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(str(path))
+                (root / "target").mkdir()
+                (root / "target/workspace-binary").touch()
+                outside = root / "outside"
+                outside.mkdir()
+                (outside / "keep").touch()
+                link = root / "pg17/target/postgres-experiment/external"
+                link.symlink_to(outside, target_is_directory=True)
+
+                for iteration in range(2):
+                    result = subprocess.run(["make", "--no-print-directory", *selection, "clean"],
+                                            cwd=root, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    if not verbose:
+                        self.assertEqual(result.stdout, "")
+                        self.assertEqual(result.stderr, "")
+                    for path in preserved:
+                        self.assertEqual(path.read_text(), str(path))
+                    for major, paths in outputs.items():
+                        for path in paths:
+                            self.assertEqual(path.exists(), major not in cleaned, str(path))
+                        if verbose and major in cleaned:
+                            work = root / f"pg{major}/target/postgres-experiment"
+                            for kind in ("native", "guest"):
+                                self.assertIn(f"+ make -C {work / f'postgres-{kind}-build'} clean",
+                                              result.stdout)
+                            if iteration == 0:
+                                self.assertIn(f"--target-dir {work / 'cargo'}", result.stdout)
+                    if verbose and iteration == 0:
+                        self.assertIn("+ cargo clean --frozen --manifest-path", result.stdout)
+                        if len(cleaned) > 1:
+                            self.assertIn(f"--target-dir {root / 'target'}", result.stdout)
+                    self.assertEqual((root / "target").exists(), len(cleaned) == 1)
+                    self.assertFalse(link.is_symlink())
+                    self.assertTrue((outside / "keep").is_file())
 
     def test_input_fingerprints_use_current_script_names(self):
         with patch.object(runtime, "digest", return_value="sha256"):

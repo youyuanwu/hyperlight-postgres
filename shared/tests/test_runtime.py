@@ -386,6 +386,74 @@ class ResultTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_clean_refuses_an_active_shared_command(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(runtime, "SHARED_WORK", Path(temporary)), \
+                patch.object(runtime, "clean") as clean, \
+                patch.object(runtime.sys, "argv", [runtime.__file__, "clean-all"]):
+            with runtime.upstream_lock():
+                with self.assertRaisesRegex(RuntimeError, "Another command"):
+                    runtime.main()
+            clean.assert_not_called()
+
+    def test_clean_skips_unbuilt_versions_and_refuses_symlinked_target_directories(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            version = root / "pg16"
+            version.mkdir()
+            with patch.object(runtime, "VERSION_DIR", version):
+                runtime.clean()
+                self.assertFalse((version / "target").exists())
+                outside = root / "outside"
+                outside.mkdir()
+                (outside / "keep").touch()
+                (version / "target").symlink_to(outside, target_is_directory=True)
+                with self.assertRaisesRegex(RuntimeError, "symlinked"):
+                    runtime.clean()
+                self.assertTrue((outside / "keep").is_file())
+
+    def test_clean_propagates_tool_failures_before_deleting_databases(self):
+        for tool, directory in (("make", "postgres-native-build"), ("cargo", "cargo")):
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                version = root / "pg16"
+                work = version / "target/postgres-experiment"
+                build = work / directory
+                build.mkdir(parents=True)
+                (build / ("GNUmakefile" if tool == "make" else "artifact")).touch()
+                database = work / "phase3/storage/pgdata/PG_VERSION"
+                database.parent.mkdir(parents=True)
+                database.write_text("16\n")
+                with patch.object(runtime, "VERSION_DIR", version), \
+                        patch.object(runtime, "run",
+                                     side_effect=subprocess.CalledProcessError(1, [tool, "clean"])) as run:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        runtime.clean()
+                    self.assertEqual(run.call_args.args[0][0], tool)
+                    run.assert_called_once()
+                self.assertEqual(database.read_text(), "16\n")
+
+    def test_quiet_clean_keeps_subprocess_errors_visible(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shared = root / "shared"
+            shared.mkdir()
+            script = shared / "runtime.py"
+            shutil.copy2(runtime.__file__, script)
+            version = root / "pg16"
+            build = version / "target/postgres-experiment/postgres-native-build"
+            build.mkdir(parents=True)
+            (version / "sources.toml").write_text('[postgres]\nversion = "16.1"\n')
+            (build / "GNUmakefile").write_text(
+                ".PHONY: clean\nclean:\n\techo 'cleanup failed' >&2\n\tfalse\n")
+            with patch.dict(runtime.os.environ, {"HL_PG_VERSION": "16"}):
+                result = subprocess.run([sys.executable, "-B", script, "clean"],
+                                        capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("cleanup failed", result.stderr)
+            self.assertIn("ERROR:", result.stderr)
+
     def test_cargo_build_settings_enforce_release_even_with_environment_overrides(self):
         with patch.dict(runtime.os.environ, {"CARGO_PROFILE_RELEASE_OPT_LEVEL": "0",
                                             "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "true",

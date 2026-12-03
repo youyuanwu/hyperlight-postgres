@@ -133,7 +133,7 @@ int main(int argc, char **argv)
     if (fprintf(output, "phase,workload,index,elapsed_ns\n") < 0)
         fail("CSV header write failed");
     const char *keys[] = {"host", "port", "user", "dbname", "connect_timeout", "sslmode", NULL};
-    const char *values[] = {"127.0.0.1", argv[1], "phase2", "postgres", "2", "disable", NULL};
+    const char *values[] = {"127.0.0.1", argv[1], "postgres", "postgres", "2", "disable", NULL};
     uint64_t start = now_ns();
     connection = PQconnectdbParams(keys, values, 0);
     uint64_t elapsed = now_ns() - start;

@@ -21,7 +21,7 @@ import runtime
 import postgres
 import storage
 
-DATA = runtime.WORK / "phase4"
+DATA = runtime.WORK / "recovery"
 NATIVE_DATA = DATA / "native-pgdata"
 NATIVE_PORT = 55434
 FAULT = DATA / "wal-fault.json"
@@ -41,16 +41,16 @@ CHECKSUM = (
 
 def environment():
     pgpass = DATA / "pgpass"
-    pgpass.write_text(f"127.0.0.1:*:postgres:phase2:{(storage.DATA / 'password').read_text().strip()}\n")
+    pgpass.write_text(f"127.0.0.1:*:postgres:postgres:{(storage.DATA / 'password').read_text().strip()}\n")
     pgpass.chmod(0o600)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
-    env.update(PGPASSFILE=str(pgpass), PGCONNECT_TIMEOUT="2", PGAPPNAME="phase4")
+    env.update(PGPASSFILE=str(pgpass), PGCONNECT_TIMEOUT="2", PGAPPNAME="recovery")
     return env
 
 
 def psql_args(port=postgres.PORT):
     return list(map(str, [postgres.NATIVE / "bin/psql", "-X", "-At", "-v", "ON_ERROR_STOP=1",
-                         "-h", "127.0.0.1", "-p", port, "-U", "phase2", "-d", "postgres"]))
+                         "-h", "127.0.0.1", "-p", port, "-U", "postgres", "-d", "postgres"]))
 
 
 def ready(process, port, env, log):
@@ -60,7 +60,7 @@ def ready(process, port, env, log):
             raise RuntimeError(f"server exited {process.returncode}; inspect {log}")
         check = subprocess.run(
             list(map(str, [postgres.NATIVE / "bin/pg_isready", "-h", "127.0.0.1",
-                           "-p", port, "-U", "phase2", "-d", "postgres", "-t", "1"])),
+                           "-p", port, "-U", "postgres", "-d", "postgres", "-t", "1"])),
             env=env, capture_output=True, timeout=3)
         if check.returncode == 0:
             return
@@ -83,7 +83,7 @@ def native_server(env, cpu=None):
         raise RuntimeError("native baseline has a live/stale lockfile; inspect before reuse")
     if not NATIVE_DATA.exists():
         runtime.run(["timeout", "--kill-after=5s", "60s", postgres.NATIVE / "bin/initdb",
-                    "-D", NATIVE_DATA, "--username=phase2", "--encoding=UTF8", "--locale=C",
+                    "-D", NATIVE_DATA, "--username=postgres", "--encoding=UTF8", "--locale=C",
                     "--auth-local=reject", "--auth-host=scram-sha-256",
                     f"--pwfile={storage.DATA / 'password'}"])
         with (NATIVE_DATA / "postgresql.conf").open("a") as config:
@@ -501,7 +501,7 @@ def test():
         if temp_files(storage.STORAGE / "pgdata"):
             raise RuntimeError("recovery left spill temp files")
         result["inputs"] = {
-            "phase4_sha256": runtime.digest(runtime.HERE / "recovery.py"),
+            "recovery_sha256": runtime.digest(runtime.HERE / "recovery.py"),
             "host_sha256": runtime.digest(storage.DATA / "storage-host"),
             "rootfs_sha256": runtime.digest(storage.DATA / "postgres.cpio"),
             "native_postgres_sha256": runtime.digest(postgres.NATIVE / "bin/postgres"),
@@ -521,7 +521,7 @@ def main():
     parser.add_argument("command", choices=("test",))
     parser.parse_args()
     DATA.mkdir(parents=True, exist_ok=True)
-    with runtime.upstream_lock(), (runtime.WORK / "phase1.lock").open("w") as lock:
+    with runtime.upstream_lock(), (runtime.WORK / "runtime.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         test()
 

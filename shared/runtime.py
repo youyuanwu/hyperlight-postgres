@@ -433,8 +433,8 @@ def build(overlay=None, output=WORK):
         metadata["init_sha256"] = digest(output / "pg-init")
     else:
         compile_probe()
-        metadata["rootfs_sha256"] = digest(WORK / "phase1.cpio")
-        metadata["native_sha256"] = digest(WORK / "native-phase1")
+        metadata["rootfs_sha256"] = digest(WORK / "process-probe.cpio")
+        metadata["native_sha256"] = digest(WORK / "native-process-probe")
     write_json(output / ("kernel.json" if overlay is not None else "build.json"), metadata)
 
 
@@ -459,17 +459,17 @@ def compile_probe():
     maps = rootfs / "proc/self/maps"
     if not maps.is_symlink():
         maps.symlink_to("/dev/maps")
-    compile_executable(rootfs / "phase1")
-    elf = run(["readelf", "-h", "-l", rootfs / "phase1"], capture=True)
+    compile_executable(rootfs / "process-probe")
+    elf = run(["readelf", "-h", "-l", rootfs / "process-probe"], capture=True)
     if "DYN (Position-Independent Executable file)" not in elf:
         raise RuntimeError("Process probe must be a PIE executable")
     if "/lib/ld-musl-x86_64.so.1" not in elf:
         raise RuntimeError("Unexpected probe interpreter")
-    shutil.copy2(rootfs / "phase1", WORK / "native-phase1")
+    shutil.copy2(rootfs / "process-probe", WORK / "native-process-probe")
     shutil.copyfile(Path("/lib/ld-musl-x86_64.so.1").resolve(),
                     rootfs / "lib/ld-musl-x86_64.so.1")
     names = sorted(str(p.relative_to(rootfs)) for p in rootfs.rglob("*"))
-    with (WORK / "phase1.cpio").open("wb") as output:
+    with (WORK / "process-probe.cpio").open("wb") as output:
         subprocess.run(["cpio", "-o", "-H", "newc", "--reproducible"],
                        cwd=rootfs, input=("\n".join(names) + "\n").encode(),
                        stdout=output, check=True)
@@ -526,10 +526,10 @@ def verify_process_artifacts(guest):
             raise RuntimeError("Runtime embedded kernel does not match its built kernel")
         for key, path in (("kernel_sha256", WORK / "kernel-build/elfloader_hyperlight-x86_64"),
                           ("cli_sha256", WORK / "hluk"),
-                          ("rootfs_sha256", WORK / "phase1.cpio")):
+                          ("rootfs_sha256", WORK / "process-probe.cpio")):
             if digest(path) != metadata[key]:
                 raise RuntimeError(f"Artifact changed since build: {path}")
-    elif digest(WORK / "native-phase1") != metadata.get("native_sha256"):
+    elif digest(WORK / "native-process-probe") != metadata.get("native_sha256"):
         raise RuntimeError("Native process artifact changed; run runtime-build")
 
 
@@ -537,21 +537,21 @@ def test(guest, *, prebuilt=False):
     if guest or prebuilt:
         verify_process_artifacts(guest)
     else:
-        compile_executable(WORK / "native-phase1")
+        compile_executable(WORK / "native-process-probe")
     results = []
     for case in CASES:
         if guest:
             args = [WORK / "hluk", "run", "--cold", "--scratch-mb", "512",
-                    "--initrd", WORK / "phase1.cpio", "--entry", "/phase1",
-                    "--env", f"PHASE1_CASE={case}", "--env", "PHASE1_SHARED_VM=1"]
+                    "--initrd", WORK / "process-probe.cpio", "--entry", "/process-probe",
+                    "--env", f"HL_PG_PROCESS_CASE={case}", "--env", "HL_PG_PROCESS_SHARED_VM=1"]
         else:
-            args = [WORK / "native-phase1", case]
+            args = [WORK / "native-process-probe", case]
         args = ["timeout", "--signal=TERM", "--kill-after=5s", "30s", *args]
         if guest and not (os.access("/dev/kvm", os.R_OK) and os.access("/dev/kvm", os.W_OK)):
             args = ["sudo", "-n", *args]
         print("+", " ".join(map(str, args)), flush=True)
         env = dict(os.environ)
-        env.pop("PHASE1_SHARED_VM", None)
+        env.pop("HL_PG_PROCESS_SHARED_VM", None)
         result = subprocess.run(list(map(str, args)), cwd=WORK, text=True, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         (WORK / f"{'guest' if guest else 'native'}-{case}.log").write_text(result.stdout)
@@ -574,7 +574,7 @@ def main():
             clean(all_versions=command == "clean-all", verbose=args.verbose)
         return
     WORK.mkdir(parents=True, exist_ok=True)
-    with upstream_lock(), (WORK / "phase1.lock").open("w") as lock:
+    with upstream_lock(), (WORK / "runtime.lock").open("w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:

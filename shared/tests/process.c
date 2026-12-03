@@ -349,8 +349,8 @@ static void probe_signals(int blocked)
 
 static void probe_shared(void)
 {
-    int guest = getenv("PHASE1_SHARED_VM") && !strcmp(getenv("PHASE1_SHARED_VM"), "1");
-    char filename[] = "/tmp/phase1-shared-XXXXXX";
+    int guest = getenv("HL_PG_PROCESS_SHARED_VM") && !strcmp(getenv("HL_PG_PROCESS_SHARED_VM"), "1");
+    char filename[] = "/tmp/process-shared-XXXXXX";
     int fd = -1;
     if (!guest) {
         fd = mkstemp(filename);
@@ -390,7 +390,7 @@ int main(int argc, char **argv)
     executable = argv[0];
     if (argc >= 2 && !strcmp(argv[1], "--child"))
         return child(argc, argv);
-    const char *test = argc == 2 ? argv[1] : getenv("PHASE1_CASE");
+    const char *test = argc == 2 ? argv[1] : getenv("HL_PG_PROCESS_CASE");
     REQUIRE(test != NULL);
     if (!strcmp(test, "hello")) {
         printf("HELLO Linux PIE pid=%ld\n", (long)getpid());

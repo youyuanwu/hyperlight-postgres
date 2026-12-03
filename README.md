@@ -33,6 +33,20 @@ For direct Python commands, select the major version with `HL_PG_VERSION`:
 HL_PG_VERSION=16 python3 shared/runtime.py build-preflight
 ```
 
+## Artifact names and fresh setup
+
+Generated outputs use descriptive names under each version's
+`target/postgres-experiment/`: `process-probe.cpio`, `native-process-probe`,
+`ram-postgres/`, `persistent-postgres/`, `recovery/`, `benchmark/`, and
+`read-benchmark/`. The guest account and PostgreSQL database role are `postgres`.
+
+This is a clean-break rename: older numbered output directories, databases,
+and artifact bundles are not migrated or reused. Back up any data you need.
+For fresh setup, stop running demos/tests, run `make -C pg16 clean`, then
+`make PG=16 setup` (substitute the desired PostgreSQL version).
+**Cleaning deletes the old databases and credentials**; changing this code
+does not delete them automatically.
+
 ## Cleaning
 
 ```sh
@@ -73,7 +87,8 @@ All versions use the shared runtime pins; a mismatched checkout fails without
 replacing or resetting the checkout.
 
 PostgreSQL sources, builds, logs, credentials, and databases stay isolated under
-`pg<major>/target/postgres-experiment/`. Existing PG16 databases remain in place.
+`pg<major>/target/postgres-experiment/`. Persistent PGDATA lives under
+`persistent-postgres/storage/pgdata/` within that directory.
 Kernel outputs and Cargo build directories also remain version-local; sharing
 the local source checkout does not itself deduplicate compilation.
 CI builds Hyperlight once and supplies the same verified runtime bundle to all
@@ -102,8 +117,9 @@ settings and connection endpoints are unchanged.
 PG18 and PG19 explicitly use synchronous I/O in both guest profiles and the matching
 native baseline; worker-based AIO and io_uring are outside the supported profile.
 Their fresh databases retain upstream's default enabled data checksums.
-Changed layout/script fingerprints require rebuilding and repackaging artifacts,
-but do not require deleting or reinitializing existing PG16 storage.
+Changed script fingerprints require rebuilding and repackaging artifacts.
+The output-directory and database-role rename additionally requires fresh setup
+as described above.
 
 `validate-built` explicitly enables `HL_PG_ARTIFACT_ONLY=1`: it uses only the
 repository scripts/configuration and downloaded build artifacts, never upstream

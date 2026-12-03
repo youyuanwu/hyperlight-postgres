@@ -342,7 +342,8 @@ make pg-guest storage-build storage-package recovery-test
 make benchmark-build check benchmark read-benchmark
 ```
 
-Successful current evidence is ignored under:
+Historical evidence, recorded before output directories received descriptive
+names, is ignored under:
 
 - SQL/spill/profile: `target/postgres-experiment/phase5/20261110T063425.151132Z/`.
 - Standard-client reads: `target/postgres-experiment/read-benchmark/20261110T063541.385661Z/`.
@@ -350,6 +351,8 @@ Successful current evidence is ignored under:
 The run directories contain raw latencies, standard-tool logs/SQL, EXPLAIN,
 resource/buffer measurements, output hashes, and versioned results.
 Top-level result files point to these release runs.
+New SQL/spill/profile runs use `target/postgres-experiment/benchmark/`;
+the historical run directory above is not renamed automatically.
 
 Validation passed: **40 Python tests**, all nine native and nine KVM process
 probes, concurrent SQL/authentication/24 reconnects, persistent storage errors/

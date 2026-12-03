@@ -59,7 +59,7 @@ class ResultTests(unittest.TestCase):
     def test_artifact_process_validation_needs_no_upstream_and_rejects_modified_binary(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            binary = root / "native-phase1"
+            binary = root / "native-process-probe"
             binary.write_bytes(b"probe")
             metadata = {"rust_build": runtime.RUST_BUILD,
                         "kernel_cflags": "-std=gnu17 -march=x86-64",
@@ -151,7 +151,7 @@ class ResultTests(unittest.TestCase):
             (root / "upstream/kernel").mkdir(parents=True)
             (root / "upstream/kernel/elfloader_hyperlight-x86_64").write_bytes(b"other-profile")
             paths = {"kernel_sha256": root / "kernel-build/elfloader_hyperlight-x86_64",
-                     "cli_sha256": root / "hluk", "rootfs_sha256": root / "phase1.cpio"}
+                     "cli_sha256": root / "hluk", "rootfs_sha256": root / "process-probe.cpio"}
             metadata = {"inputs": {}, "rust_build": runtime.RUST_BUILD}
             for field, path in paths.items():
                 path.write_bytes(field.encode())
@@ -176,7 +176,7 @@ class ResultTests(unittest.TestCase):
     def test_prebuilt_native_probe_never_compiles_and_rejects_modified_binary(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            binary = root / "native-phase1"
+            binary = root / "native-process-probe"
             binary.write_bytes(b"native-probe")
             (root / "build.json").write_text(json.dumps(
                 {"inputs": {}, "rust_build": runtime.RUST_BUILD,
@@ -222,7 +222,7 @@ class ResultTests(unittest.TestCase):
             root = Path(temporary)
             (root / "defconfig-elfloader").write_text("CONFIG_TEST=y\n")
             overlay = root / "kernel.conf"
-            overlay.write_text('CONFIG_LIBPOSIX_USER_USERNAME="phase2"\n')
+            overlay.write_text('CONFIG_LIBPOSIX_USER_USERNAME="postgres"\n')
             with patch.object(runtime, "UPSTREAM", root), \
                     patch.object(runtime, "patch_files", return_value=[]), \
                     patch.object(runtime, "runtime_sources", return_value={}), \
@@ -266,7 +266,7 @@ class ResultTests(unittest.TestCase):
                 standalone.main()
 
             preflight.assert_called_once_with()
-            self.assertTrue((sample / "target/postgres-experiment/phase1.lock").is_file())
+            self.assertTrue((sample / "target/postgres-experiment/runtime.lock").is_file())
             self.assertFalse((repository / "target").exists())
             self.assertFalse((root / "target").exists())
             self.assertTrue((shared / "target/upstream.lock").is_file())
@@ -394,7 +394,8 @@ class ResultTests(unittest.TestCase):
             kept = [work / "sources/local-edit.c", work / "postgres-patches.json",
                     work / "postgres-native-build/GNUmakefile",
                     work / "postgres-guest-build/GNUmakefile"]
-            removed = [work / "phase3/storage/pgdata/PG_VERSION", work / "phase3/password"]
+            removed = [work / "persistent-postgres/storage/pgdata/PG_VERSION",
+                       work / "persistent-postgres/password"]
             for path in kept + removed:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("fixture\n")
@@ -423,7 +424,7 @@ class ResultTests(unittest.TestCase):
                 build = work / directory
                 build.mkdir(parents=True)
                 (build / ("GNUmakefile" if tool == "make" else "artifact")).touch()
-                database = work / "phase3/storage/pgdata/PG_VERSION"
+                database = work / "persistent-postgres/storage/pgdata/PG_VERSION"
                 database.parent.mkdir(parents=True)
                 database.write_text("16\n")
                 with patch.object(runtime, "VERSION_DIR", version), \

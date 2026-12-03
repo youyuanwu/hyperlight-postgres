@@ -19,7 +19,7 @@ import postgres
 
 HERE = runtime.HERE
 WORK = runtime.WORK
-DATA = WORK / "phase3"
+DATA = WORK / "persistent-postgres"
 STORAGE = DATA / "storage"
 ROOTFS = DATA / "rootfs"
 PROFILE = HERE / "rootfs/persistent.conf"
@@ -161,7 +161,7 @@ def initialize():
         password.chmod(0o600)
         postgres.check_version(runtime.run([postgres.NATIVE / "bin/postgres", "--version"], capture=True))
         runtime.run(["timeout", "--kill-after=5s", "60s", postgres.NATIVE / "bin/initdb",
-                    "-D", STORAGE / "pgdata", "--username=phase2", "--encoding=UTF8",
+                    "-D", STORAGE / "pgdata", "--username=postgres", "--encoding=UTF8",
                     "--locale=C", "--auth-local=reject", "--auth-host=scram-sha-256",
                     f"--pwfile={password}"])
         with (STORAGE / "pgdata/postgresql.conf").open("a") as config:
@@ -181,7 +181,7 @@ def write_storage_config():
     if (STORAGE / "pgdata/postmaster.pid").exists():
         raise RuntimeError("cannot reconfigure a live or stale PostgreSQL data directory")
     config = STORAGE / "pgdata/postgresql.conf"
-    marker = "\n# --- hlps Phase 3 managed profile ---\n"
+    marker = "\n# --- hlps persistent PostgreSQL managed profile ---\n"
     existing = config.read_text().split(marker, 1)[0]
     config.write_text(existing + marker + postgres.ram_profile()
                       + "\n" + PROFILE.read_text())
@@ -269,10 +269,10 @@ def sql_test():
     audit = DATA / f"postgres-audit-{secrets.token_hex(4)}.jsonl"
     identity = secrets.token_hex(16)
     pgpass = DATA / "pgpass"
-    pgpass.write_text(f"127.0.0.1:{postgres.PORT}:postgres:phase2:{(DATA / 'password').read_text().strip()}\n")
+    pgpass.write_text(f"127.0.0.1:{postgres.PORT}:postgres:postgres:{(DATA / 'password').read_text().strip()}\n")
     pgpass.chmod(0o600)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
-    env.update(PGPASSFILE=str(pgpass), PGCONNECT_TIMEOUT="2", PGAPPNAME="phase3")
+    env.update(PGPASSFILE=str(pgpass), PGCONNECT_TIMEOUT="2", PGAPPNAME="persistent-postgres")
     with (DATA / "guest.log").open("wb") as log:
         process = subprocess.Popen(command("/pg-init", audit, identity), cwd=WORK,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
@@ -282,7 +282,7 @@ def sql_test():
                 if process.poll() is not None:
                     raise RuntimeError(f"PostgreSQL guest exited {process.returncode}; inspect {DATA / 'guest.log'}")
                 ready = subprocess.run([str(postgres.NATIVE / "bin/pg_isready"), "-h", "127.0.0.1",
-                                        "-p", str(postgres.PORT), "-U", "phase2", "-d", "postgres", "-t", "1"],
+                                        "-p", str(postgres.PORT), "-U", "postgres", "-d", "postgres", "-t", "1"],
                                        env=env, capture_output=True, timeout=3)
                 if ready.returncode == 0:
                     break
@@ -372,7 +372,7 @@ def main():
         with ownership(STORAGE):
             print("storage ownership acquired")
         return
-    with runtime.upstream_lock(), (WORK / "phase1.lock").open("w") as lock:
+    with runtime.upstream_lock(), (WORK / "runtime.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         {"build": build, "package": package, "init": initialize,
          "configure": configure, "test": test}[args.command]()

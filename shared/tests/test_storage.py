@@ -13,7 +13,7 @@ class StorageTests(unittest.TestCase):
     def test_build_uses_the_workspace_binary_without_injecting_an_upstream_example(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            data = root / "phase3"
+            data = root / "persistent-postgres"
             (data / "kernel-build").mkdir(parents=True)
             (root / "cargo/release").mkdir(parents=True)
             (root / "upstream").mkdir()

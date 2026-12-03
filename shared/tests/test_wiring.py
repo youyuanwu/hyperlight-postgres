@@ -61,6 +61,8 @@ class WiringTests(unittest.TestCase):
 
     def test_clean_removes_builds_and_databases_but_preserves_sources(self):
         repository = runtime.HERE.parent
+        # Newer Cargo releases require this standard cache tag before cleaning.
+        cache_tag = "Signature: 8a477f597d28d172789f06886806bc55\n"
         for selection, cleaned, verbose in (([], {"16", "17", "18", "19"}, False),
                                             (["-C", "pg17"], {"17"}, False),
                                             (["V=1"], {"16", "17", "18", "19"}, True),
@@ -96,6 +98,7 @@ class WiringTests(unittest.TestCase):
                     for path in kept + removed:
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_text(str(path))
+                    (work / "cargo/CACHEDIR.TAG").write_text(cache_tag)
                     for kind in ("native", "guest"):
                         (work / f"postgres-{kind}-build/GNUmakefile").write_text(
                             ".PHONY: clean\nclean:\n\trm -f server.o\n")
@@ -107,6 +110,7 @@ class WiringTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(str(path))
                 (root / "target").mkdir()
+                (root / "target/CACHEDIR.TAG").write_text(cache_tag)
                 (root / "target/workspace-binary").touch()
                 outside = root / "outside"
                 outside.mkdir()

@@ -21,7 +21,7 @@ import postgres
 import storage
 import recovery
 
-DATA = runtime.WORK / "phase5"
+DATA = runtime.WORK / "benchmark"
 CLIENT = DATA / "query-client"
 COUNTS = {"select": 1000, "lookup": 1000, "commit": 300, "spill": 5}
 PROFILE_COUNTS = {"select": 50, "lookup": 50, "commit": 50, "spill": 1}
@@ -340,7 +340,7 @@ def verify_server():
     postgres.verify_postgres_install(True)
     gate = json.loads((recovery.DATA / "results.json").read_text())
     expected = {
-        "phase4_sha256": runtime.digest(runtime.HERE / "recovery.py"),
+        "recovery_sha256": runtime.digest(runtime.HERE / "recovery.py"),
         "host_sha256": runtime.digest(storage.DATA / "storage-host"),
         "rootfs_sha256": runtime.digest(storage.DATA / "postgres.cpio"),
         "native_postgres_sha256": runtime.digest(postgres.NATIVE / "bin/postgres"),
@@ -388,10 +388,10 @@ def test():
     result = {"status": "running", "started_at": datetime.now(timezone.utc).isoformat(),
               "environment": environment(server_cpu, client_cpu), "runs": [],
               "inputs": dict(inputs, client_sha256=runtime.digest(CLIENT),
-                             phase5_sha256=runtime.digest(runtime.HERE / "evaluate.py"))}
+                             benchmark_sha256=runtime.digest(runtime.HERE / "evaluate.py"))}
     runtime.write_json(DATA / "results.json", result)
     env = recovery.environment()
-    env["PGAPPNAME"] = "phase5"
+    env["PGAPPNAME"] = "benchmark"
     checksum = recovery.expected_checksum()
     try:
         with client_affinity(client_cpu):
@@ -420,7 +420,7 @@ def main():
     parser.add_argument("command", choices=("build", "test"))
     command = parser.parse_args().command
     DATA.mkdir(parents=True, exist_ok=True)
-    with runtime.upstream_lock(), (runtime.WORK / "phase1.lock").open("w") as lock:
+    with runtime.upstream_lock(), (runtime.WORK / "runtime.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         {"build": build, "test": test}[command]()
 

@@ -20,7 +20,7 @@ import runtime
 
 HERE = runtime.HERE
 WORK = runtime.WORK
-DATA = WORK / "phase2"
+DATA = WORK / "ram-postgres"
 NATIVE_SOURCE = WORK / "sources/postgres-native"
 GUEST_SOURCE = WORK / "sources/postgres-guest"
 NATIVE = WORK / "native-pg"
@@ -229,7 +229,7 @@ def package():
     if ROOTFS.exists():
         if not (DATA / "build.json").exists():
             raise RuntimeError("Unrecognized/partial rootfs; preserve it or remove this specific "
-                               "generated phase2/rootfs directory before repackaging")
+                               "generated ram-postgres/rootfs directory before repackaging")
         shutil.rmtree(ROOTFS)
     ROOTFS.mkdir()
     for directory in ("usr/local/bin", "usr/local/lib/postgresql", "usr/local/share",
@@ -245,8 +245,8 @@ def package():
                  ROOTFS / "lib/ld-musl-x86_64.so.1")
     (ROOTFS / "proc/self/maps").symlink_to("/dev/maps")
     (ROOTFS / "etc/passwd").write_text(
-        f"phase2:x:{identity['uid']}:{identity['gid']}:guest:/pgdata:/bin/false\n")
-    (ROOTFS / "etc/group").write_text(f"phase2:x:{identity['gid']}:\n")
+        f"postgres:x:{identity['uid']}:{identity['gid']}:guest:/pgdata:/bin/false\n")
+    (ROOTFS / "etc/group").write_text(f"postgres:x:{identity['gid']}:\n")
     (ROOTFS / "etc/ld-musl-x86_64.path").write_text("/lib:/usr/local/lib:/usr/local/lib/postgresql\n")
     shutil.copy2(DATA / "pg-init", ROOTFS / "pg-init")
     elf = runtime.run(["readelf", "-h", "-l", ROOTFS / "usr/local/bin/postgres"], capture=True)
@@ -258,7 +258,7 @@ def package():
     password.write_text(secrets.token_urlsafe(32) + "\n")
     password.chmod(0o600)
     runtime.run(["timeout", "--kill-after=5s", "60s", NATIVE / "bin/initdb",
-                "-D", ROOTFS / "pgdata", "--username=phase2", "--encoding=UTF8",
+                "-D", ROOTFS / "pgdata", "--username=postgres", "--encoding=UTF8",
                 "--locale=C", "--auth-local=reject", "--auth-host=scram-sha-256",
                 f"--pwfile={password}", "--no-sync"])
     with (ROOTFS / "pgdata/postgresql.conf").open("a") as config:
@@ -308,7 +308,7 @@ class Session:
         self.process = subprocess.Popen(
             [str(NATIVE / "bin/psql"), "-X", "-qAt", "-F", "|",
              "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(port),
-             "-U", "phase2", "-d", "postgres"],
+             "-U", "postgres", "-d", "postgres"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env)
         self.buffer = b""
         self.selector = selectors.DefaultSelector()
@@ -472,10 +472,10 @@ def test():
             reservation.bind(("127.0.0.1", port))
     password = (DATA / "password").read_text().strip()
     pgpass = DATA / "pgpass"
-    pgpass.write_text(f"127.0.0.1:{PORT}:postgres:phase2:{password}\n")
+    pgpass.write_text(f"127.0.0.1:{PORT}:postgres:postgres:{password}\n")
     pgpass.chmod(0o600)
     env = {key: value for key, value in os.environ.items() if not key.startswith("PG")}
-    env.update(PGPASSFILE=str(pgpass), PGCONNECT_TIMEOUT="2", PGAPPNAME="phase2-client")
+    env.update(PGPASSFILE=str(pgpass), PGCONNECT_TIMEOUT="2", PGAPPNAME="ram-sql-client")
     identity = secrets.token_hex(16)
     command = ["timeout", "--kill-after=5s", "180s", DATA / "hluk",
                "run", "--cold", "--scratch-mb", "512",
@@ -499,7 +499,7 @@ def test():
                     raise RuntimeError(f"Guest exited {process.returncode}; inspect {DATA / 'guest.log'}")
                 ready = subprocess.run(
                     [str(NATIVE / "bin/pg_isready"), "-h", "127.0.0.1", "-p",
-                     str(PORT), "-U", "phase2", "-d", "postgres", "-t", "1"],
+                     str(PORT), "-U", "postgres", "-d", "postgres", "-t", "1"],
                     env=env, capture_output=True, text=True, timeout=3)
                 if ready.returncode == 0:
                     break
@@ -513,11 +513,11 @@ def test():
             with socket.create_connection(("127.0.0.1", CONTROL_PORT), timeout=2) as control:
                 control.sendall(b"wrong-identity\n")
             wrong = DATA / "pgpass-wrong"
-            wrong.write_text(f"127.0.0.1:{PORT}:postgres:phase2:wrong-password\n")
+            wrong.write_text(f"127.0.0.1:{PORT}:postgres:postgres:wrong-password\n")
             wrong.chmod(0o600)
             rejected = subprocess.run(
                 [str(NATIVE / "bin/psql"), "-X", "-h", "127.0.0.1", "-p", str(PORT),
-                 "-U", "phase2", "-d", "postgres", "-c", "SELECT 1"],
+                 "-U", "postgres", "-d", "postgres", "-c", "SELECT 1"],
                 env=dict(env, PGPASSFILE=str(wrong)), capture_output=True, text=True, timeout=10)
             if rejected.returncode == 0 or "password authentication failed" not in rejected.stderr:
                 raise RuntimeError("Wrong-password authentication was not rejected as expected")
@@ -537,7 +537,7 @@ def test():
                 expect(a, "SHOW fsync;", ["off"])
                 major, minor = map(int, runtime.pins()["postgres"]["version"].split("."))
                 expect(a, "SHOW server_version_num;", [str(major * 10000 + minor)])
-                expect(a, "SELECT current_user;", ["phase2"])
+                expect(a, "SELECT current_user;", ["postgres"])
                 expect(a, "SHOW max_connections;", ["2"])
                 expect(a, "SHOW max_stack_depth;", ["512kB"])
                 a.execute("CREATE TABLE gate (id int PRIMARY KEY, value text);")
@@ -552,14 +552,14 @@ def test():
                 b.execute("BEGIN; UPDATE gate SET value='from-b'; COMMIT;")
                 expect(a, "SELECT value FROM gate;", ["from-b"])
                 b.execute("UPDATE gate SET value='committed';")
-                a.execute("SET application_name='phase2_a'; SET timezone='UTC';"
+                a.execute("SET application_name='ram_session_a'; SET timezone='UTC';"
                           "CREATE TEMP TABLE isolated (v int); INSERT INTO isolated VALUES (11);")
-                b.execute("SET application_name='phase2_b'; SET timezone='GMT';"
+                b.execute("SET application_name='ram_session_b'; SET timezone='GMT';"
                           "CREATE TEMP TABLE isolated (v int); INSERT INTO isolated VALUES (22);")
                 expect(a, "SELECT current_setting('application_name'),current_setting('timezone'),v FROM isolated;",
-                       ["phase2_a|UTC|11"])
+                       ["ram_session_a|UTC|11"])
                 expect(b, "SELECT current_setting('application_name'),current_setting('timezone'),v FROM isolated;",
-                       ["phase2_b|GMT|22"])
+                       ["ram_session_b|GMT|22"])
                 result["transactions_and_session_isolation"] = True
                 size = a.execute("SELECT (SELECT sum(pg_database_size(oid)) FROM pg_database)"
                                  " + (SELECT sum(size) FROM pg_ls_waldir());")
@@ -572,7 +572,7 @@ def test():
             baseline_rss = rss_kib(host_pid)
             for i in range(24):
                 with Session(f"reconnect-{i}", env) as session:
-                    expect(session, "SELECT current_setting('application_name');", ["phase2-client"])
+                    expect(session, "SELECT current_setting('application_name');", ["ram-sql-client"])
                     expect(session, "SELECT to_regclass('pg_temp.isolated') IS NULL;", ["t"])
                     expect(session, "SELECT count(*) FROM gate;", ["1"])
             final_rss = rss_kib(host_pid)
@@ -604,7 +604,7 @@ def main():
     parser.add_argument("command", choices=("prepare", "kernel", "build-native", "build-guest", "package", "test"))
     command = parser.parse_args().command
     DATA.mkdir(parents=True, exist_ok=True)
-    with runtime.upstream_lock(), (WORK / "phase1.lock").open("w") as lock:
+    with runtime.upstream_lock(), (WORK / "runtime.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if command == "prepare":
             prepare_sources()

@@ -35,8 +35,9 @@ from the repository root), or use `make PG=16 <target>` at the repository root.
 The reusable implementation lives in [shared/](../shared/); this directory
 retains PG16 source pins, PostgreSQL patches, documentation, and generated data.
 Direct Python commands use `HL_PG_VERSION=16 python3 ../shared/<script>.py`.
-After this layout change, rebuild/repackage artifacts to update fingerprints;
-do not delete or reinitialize existing persistent storage.
+The descriptive output-directory and database-role rename requires
+[fresh setup](../README.md#artifact-names-and-fresh-setup); older databases
+are not migrated automatically.
 This project was originally
 the PostgreSQL sample in
 [hyperlight-process](https://github.com/youyuanwu/hyperlight-process); its
@@ -317,7 +318,7 @@ Hyperlight-Unikraft and its submodules are checked out once under
 An exclusive shared command lock protects mutable upstream build files across
 PG versions; competing commands fail explicitly. Kernel/Cargo build outputs
 remain version-local, and mismatched runtime pins are rejected without resets.
-PostgreSQL clients authenticate as the `phase2` test database role. Use the
+PostgreSQL clients authenticate as the `postgres` database role. Use the
 targets above to build and validate the sample.
 
 The persistent directory is [storage.STORAGE](../shared/storage.py); its PGDATA is

@@ -88,13 +88,13 @@ jobs:
         run: |
           tar -czf "$GITHUB_WORKSPACE/shared/target/hyperlight-build.tar.gz" \
             -C target/postgres-experiment \
-            build.json hluk native-phase1 phase1.cpio \
+            build.json hluk native-process-probe process-probe.cpio \
             kernel-build/elfloader_hyperlight-x86_64 \
-            phase2/kernel.json phase2/hluk phase2/pg-init \
-            phase2/kernel-build/elfloader_hyperlight-x86_64 \
-            phase3/host.json phase3/kernel.json phase3/storage-host \
-            phase3/pg-init phase3/storage-probe \
-            phase3/kernel-build/elfloader_hyperlight-x86_64
+            ram-postgres/kernel.json ram-postgres/hluk ram-postgres/pg-init \
+            ram-postgres/kernel-build/elfloader_hyperlight-x86_64 \
+            persistent-postgres/host.json persistent-postgres/kernel.json persistent-postgres/storage-host \
+            persistent-postgres/pg-init persistent-postgres/storage-probe \
+            persistent-postgres/kernel-build/elfloader_hyperlight-x86_64
 
       - name: Upload Hyperlight artifacts
         uses: actions/upload-artifact@v7

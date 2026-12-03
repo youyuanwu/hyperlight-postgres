@@ -164,7 +164,7 @@ def buffer_counts(session):
 def verify_export(port, env, run_dir, name, expected):
     path = run_dir / f"{name}-validation.bin"
     args = [str(postgres.NATIVE / "bin/psql"), "-X", "-q", "-w", "-v", "ON_ERROR_STOP=1",
-            "-h", "127.0.0.1", "-p", str(port), "-U", "phase2", "-d", "postgres",
+            "-h", "127.0.0.1", "-p", str(port), "-U", "postgres", "-d", "postgres",
             "-c", "COPY (SELECT id,value FROM spill_fixture ORDER BY id) TO STDOUT (FORMAT BINARY);"]
     with path.open("xb") as file:
         completed = subprocess.run(args, stdout=file, stderr=subprocess.PIPE, text=True,
@@ -179,7 +179,7 @@ def verify_export(port, env, run_dir, name, expected):
 
 def run_client(port, workload, env, run_dir, name, cpu):
     script = run_dir / f"{name}.sql"
-    common = ["-h", "127.0.0.1", "-p", str(port), "-U", "phase2"]
+    common = ["-h", "127.0.0.1", "-p", str(port), "-U", "postgres"]
     if workload == "copy":
         script.write_text("\\timing on\n\\o /dev/null\n" + (WORKLOADS[workload] + "\n") * TRANSACTIONS)
         args = [str(postgres.NATIVE / "bin/psql"), "-X", "-q", "-w", "-v", "ON_ERROR_STOP=1",
@@ -324,7 +324,7 @@ def main():
     parser.add_argument("command", choices=("test",))
     parser.parse_args()
     DATA.mkdir(parents=True, exist_ok=True)
-    with runtime.upstream_lock(), (runtime.WORK / "phase1.lock").open("w") as lock:
+    with runtime.upstream_lock(), (runtime.WORK / "runtime.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         test()
 

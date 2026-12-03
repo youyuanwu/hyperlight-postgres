@@ -83,10 +83,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
           path: |
-            pg${{ inputs.pg }}/target/postgres-experiment/*.log
+            pg${{ inputs.pg }}/target/postgres-experiment/**/*.log
             pg${{ inputs.pg }}/target/postgres-experiment/*-results.json
             pg${{ inputs.pg }}/target/postgres-experiment/preflight.json
-            pg${{ inputs.pg }}/target/postgres-experiment/phase*/**/*.log
-            pg${{ inputs.pg }}/target/postgres-experiment/phase*/**/results.json
-            pg${{ inputs.pg }}/target/postgres-experiment/read-benchmark/**/*.log
-            pg${{ inputs.pg }}/target/postgres-experiment/read-benchmark/**/results.json
+            pg${{ inputs.pg }}/target/postgres-experiment/**/results.json

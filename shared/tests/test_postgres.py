@@ -126,12 +126,12 @@ class PostgresTests(unittest.TestCase):
             (build / "src/include").mkdir()
             config = build / "src/include/pg_config.h"
             config.write_text("/* #undef USE_ASSERT_CHECKING */\n")
-            installed = root / "phase2/guest-install/usr/local/bin"
+            installed = root / "ram-postgres/guest-install/usr/local/bin"
             installed.mkdir(parents=True)
             (build / "src/backend/postgres").write_bytes(b"verified")
             (installed / "postgres").write_bytes(b"verified")
             expected = {"configure": ["current-flags"], "patches": []}
-            with patch.object(postgres, "WORK", root), patch.object(postgres, "DATA", root / "phase2"), \
+            with patch.object(postgres, "WORK", root), patch.object(postgres, "DATA", root / "ram-postgres"), \
                     patch.object(postgres, "postgres_inputs", return_value=expected):
                 metadata = dict(expected, version=postgres.runtime.pins()["postgres"]["version"],
                                 pg_config_sha256=postgres.runtime.digest(config),
@@ -160,8 +160,8 @@ class PostgresTests(unittest.TestCase):
     def test_build_generates_headers_before_compiling_under_an_outer_make(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / "phase2").mkdir()
-            with patch.object(postgres, "WORK", root), patch.object(postgres, "DATA", root / "phase2"), \
+            (root / "ram-postgres").mkdir()
+            with patch.object(postgres, "WORK", root), patch.object(postgres, "DATA", root / "ram-postgres"), \
                     patch.object(postgres, "postgres_inputs", return_value={"configure": []}), \
                     patch.object(postgres, "installed_hashes", return_value={"bin/postgres": "sha256"}), \
                     patch.object(postgres.runtime, "digest", return_value="sha256"), \

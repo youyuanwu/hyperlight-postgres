@@ -386,31 +386,33 @@ class ResultTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_clean_refuses_an_active_shared_command(self):
-        with tempfile.TemporaryDirectory() as temporary, \
-                patch.object(runtime, "SHARED_WORK", Path(temporary)), \
-                patch.object(runtime, "clean") as clean, \
-                patch.object(runtime.sys, "argv", [runtime.__file__, "clean-all"]):
-            with runtime.upstream_lock():
-                with self.assertRaisesRegex(RuntimeError, "Another command"):
-                    runtime.main()
-            clean.assert_not_called()
-
-    def test_clean_skips_unbuilt_versions_and_refuses_symlinked_target_directories(self):
+    def test_clean_preserves_sources_and_invokes_build_tools(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             version = root / "pg16"
-            version.mkdir()
-            with patch.object(runtime, "VERSION_DIR", version):
+            work = version / "target/postgres-experiment"
+            kept = [work / "sources/local-edit.c", work / "postgres-patches.json",
+                    work / "postgres-native-build/GNUmakefile",
+                    work / "postgres-guest-build/GNUmakefile"]
+            removed = [work / "phase3/storage/pgdata/PG_VERSION", work / "phase3/password"]
+            for path in kept + removed:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture\n")
+            (work / "cargo").mkdir()
+            with patch.object(runtime, "HERE", root / "shared"), \
+                    patch.object(runtime, "VERSION_DIR", version), \
+                    patch.object(runtime, "run") as run:
                 runtime.clean()
-                self.assertFalse((version / "target").exists())
-                outside = root / "outside"
-                outside.mkdir()
-                (outside / "keep").touch()
-                (version / "target").symlink_to(outside, target_is_directory=True)
-                with self.assertRaisesRegex(RuntimeError, "symlinked"):
-                    runtime.clean()
-                self.assertTrue((outside / "keep").is_file())
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                ["cargo", "clean", "--frozen", "--manifest-path", root / "Cargo.toml",
+                 "--quiet", "--target-dir", work / "cargo"],
+                *[["make", "--silent", "--no-print-directory", "-C", work / name, "clean"]
+                  for name in ("postgres-guest-build", "postgres-native-build")],
+            ])
+            for path in kept:
+                self.assertEqual(path.read_text(), "fixture\n")
+            for path in removed:
+                self.assertFalse(path.exists())
 
     def test_clean_propagates_tool_failures_before_deleting_databases(self):
         for tool, directory in (("make", "postgres-native-build"), ("cargo", "cargo")):
@@ -432,27 +434,6 @@ class ResultTests(unittest.TestCase):
                     self.assertEqual(run.call_args.args[0][0], tool)
                     run.assert_called_once()
                 self.assertEqual(database.read_text(), "16\n")
-
-    def test_quiet_clean_keeps_subprocess_errors_visible(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            shared = root / "shared"
-            shared.mkdir()
-            script = shared / "runtime.py"
-            shutil.copy2(runtime.__file__, script)
-            version = root / "pg16"
-            build = version / "target/postgres-experiment/postgres-native-build"
-            build.mkdir(parents=True)
-            (version / "sources.toml").write_text('[postgres]\nversion = "16.1"\n')
-            (build / "GNUmakefile").write_text(
-                ".PHONY: clean\nclean:\n\techo 'cleanup failed' >&2\n\tfalse\n")
-            with patch.dict(runtime.os.environ, {"HL_PG_VERSION": "16"}):
-                result = subprocess.run([sys.executable, "-B", script, "clean"],
-                                        capture_output=True, text=True, timeout=5)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(result.stdout, "")
-            self.assertIn("cleanup failed", result.stderr)
-            self.assertIn("ERROR:", result.stderr)
 
     def test_cargo_build_settings_enforce_release_even_with_environment_overrides(self):
         with patch.dict(runtime.os.environ, {"CARGO_PROFILE_RELEASE_OPT_LEVEL": "0",

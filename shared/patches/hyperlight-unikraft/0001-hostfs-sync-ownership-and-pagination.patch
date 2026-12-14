@@ -1,21 +1,32 @@
 diff --git a/build.rs b/build.rs
-index 030a890..be46e42 100644
+index 4d76689..a231608 100644
 --- a/build.rs
 +++ b/build.rs
 @@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
  /// the guest MSR list, and the hyperlight-host release that reads a
  /// snapshot.  Bump it when any of those changes in a way a snapshot would
  /// notice; a kernel change rolls the key by itself.
--const SNAPSHOT_CONTRACT: u32 = 8;
-+const SNAPSHOT_CONTRACT: u32 = 9;
+-const SNAPSHOT_CONTRACT: u32 = 15;
++const SNAPSHOT_CONTRACT: u32 = 16;
  
  /// The embedded kernel, whose code and host-call protocol a snapshot
  /// carries in its memory: one per architecture, named as Unikraft names
 diff --git a/src/hostfs.rs b/src/hostfs.rs
-index 273ecb2..363b991 100644
+index 112783d..908b3d6 100644
 --- a/src/hostfs.rs
 +++ b/src/hostfs.rs
-@@ -92,6 +92,8 @@ pub struct FileStat {
+@@ -31,8 +31,8 @@
+ //!   followed by operation-specific data on success.
+ //! - A reply is one host call, so at most [`HOST_CALL_MAX`] bytes: reads
+ //!   are chunked ([`CHUNK`]), and a directory listing that would not fit
+-//!   fails with `-EOVERFLOW` rather than break the call.  TODO: page
+-//!   `fs_list` so a large directory lists in several calls.
++//!   fails with `-EOVERFLOW` rather than break the call. `fs_list_page`
++//!   instead returns at most 128 entries per call.
+ 
+ use std::io::{self, Read, Seek, SeekFrom, Write};
+ use std::sync::Arc;
+@@ -228,6 +228,8 @@ pub struct FileStat {
      pub accessed: SystemTime,
      pub modified: SystemTime,
      pub changed: SystemTime,
@@ -24,7 +35,7 @@ index 273ecb2..363b991 100644
  }
  
  impl FileStat {
-@@ -103,6 +105,8 @@ impl FileStat {
+@@ -239,6 +241,8 @@ impl FileStat {
              accessed: UNIX_EPOCH,
              modified: UNIX_EPOCH,
              changed: UNIX_EPOCH,
@@ -33,7 +44,7 @@ index 273ecb2..363b991 100644
          }
      }
  
-@@ -114,6 +118,8 @@ impl FileStat {
+@@ -250,6 +254,8 @@ impl FileStat {
              accessed: UNIX_EPOCH,
              modified: UNIX_EPOCH,
              changed: UNIX_EPOCH,
@@ -42,37 +53,56 @@ index 273ecb2..363b991 100644
          }
      }
  
-@@ -188,6 +194,14 @@ pub trait FsBackend: Send + Sync {
-     fn remove(&self, path: &str) -> io::Result<()>;
-     fn truncate(&self, path: &str, len: u64) -> io::Result<()>;
-     fn list(&self, path: &str) -> io::Result<Vec<DirEntry>>;
-+    /// Page in stable name order. Unsupported backends must fail explicitly.
-+    fn list_page(&self, _path: &str, _after: &str, _limit: usize) -> io::Result<Vec<DirEntry>> {
-+        Err(io::ErrorKind::Unsupported.into())
+@@ -331,6 +337,10 @@ impl DirEntry {
+ ///
+ /// Methods added to this trait will come with defaults.
+ pub trait FsBackend: Send + Sync {
++    /// True only for inline backends whose operations never yield.
++    fn immediate(&self) -> bool {
++        false
++    }
+     fn stat<'a>(&'a self, path: &'a str) -> FsFuture<'a, FileStat>;
+     /// Read into `buf` from `offset`; fewer bytes than asked means the end.
+     fn read<'a>(&'a self, path: &'a str, offset: u64, buf: &'a mut [u8]) -> FsFuture<'a, usize>;
+@@ -342,6 +352,19 @@ pub trait FsBackend: Send + Sync {
+     fn remove<'a>(&'a self, path: &'a str) -> FsFuture<'a, ()>;
+     fn truncate<'a>(&'a self, path: &'a str, len: u64) -> FsFuture<'a, ()>;
+     fn list<'a>(&'a self, path: &'a str) -> FsFuture<'a, Vec<DirEntry>>;
++    /// At most `limit` entries strictly after `after`, in lexical order.
++    fn list_page<'a>(
++        &'a self,
++        _path: &'a str,
++        _after: &'a str,
++        _limit: usize,
++    ) -> FsFuture<'a, Vec<DirEntry>> {
++        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
 +    }
 +    /// Synchronize a file or directory to the underlying storage.
-+    fn sync(&self, _path: &str, _data_only: bool) -> io::Result<()> {
-+        Err(io::ErrorKind::Unsupported.into())
++    fn sync<'a>(&'a self, _path: &'a str, _data_only: bool) -> FsFuture<'a, ()> {
++        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
 +    }
-     fn rename(&self, from: &str, to: &str) -> io::Result<()>;
+     fn rename<'a>(&'a self, from: &'a str, to: &'a str) -> FsFuture<'a, ()>;
      /// Make `link` a symbolic link to `target`.  Refused by default.
-     fn symlink(&self, _link: &str, _target: &str) -> io::Result<()> {
-@@ -220,7 +234,13 @@ pub trait FsBackend: Send + Sync {
+     fn symlink<'a>(&'a self, _link: &'a str, _target: &'a str) -> FsFuture<'a, ()> {
+@@ -377,10 +400,15 @@ pub type FsFuture<'a, T> = BoxFuture<'a, io::Result<T>>;
  
  /// A host directory, the backend of a mount made with [`Mount::rw`] or
  /// [`Mount::ro`].
 -struct DirBackend(Dir);
 +pub struct DirBackend(Dir);
-+
-+impl DirBackend {
+ 
+ impl DirBackend {
+-    fn stat(&self, path: &str) -> io::Result<FileStat> {
++    /// Open a directory for synchronous operations confined beneath it.
 +    pub fn open(path: impl AsRef<std::path::Path>) -> io::Result<Self> {
 +        Dir::open_ambient_dir(path, ambient_authority()).map(Self)
 +    }
-+}
- 
- impl FsBackend for DirBackend {
-     fn stat(&self, path: &str) -> io::Result<FileStat> {
-@@ -231,12 +251,21 @@ impl FsBackend for DirBackend {
++
++    pub fn stat(&self, path: &str) -> io::Result<FileStat> {
+         // Empty path = stat the mount root itself.
+         let m = if path.is_empty() {
+             self.0.dir_metadata()?
+@@ -388,16 +416,25 @@ impl DirBackend {
              self.0.metadata(path)?
          };
          let [accessed, modified, changed] = times(&m);
@@ -94,16 +124,63 @@ index 273ecb2..363b991 100644
          })
      }
  
-@@ -312,6 +341,33 @@ impl FsBackend for DirBackend {
+-    fn read(&self, path: &str, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
++    pub fn read(&self, path: &str, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+         // TODO: the protocol is stateless, so every chunk (here and in
+         // write) reopens the file; a handle-based open/read/close would
+         // make a large transfer one open.
+@@ -408,7 +445,7 @@ impl DirBackend {
+         file.read(buf)
+     }
+ 
+-    fn write(&self, path: &str, offset: Option<u64>, data: &[u8]) -> io::Result<()> {
++    pub fn write(&self, path: &str, offset: Option<u64>, data: &[u8]) -> io::Result<()> {
+         match offset {
+             None => self
+                 .0
+@@ -426,11 +463,11 @@ impl DirBackend {
+         }
+     }
+ 
+-    fn create_dir(&self, path: &str) -> io::Result<()> {
++    pub fn create_dir(&self, path: &str) -> io::Result<()> {
+         self.0.create_dir(path)
+     }
+ 
+-    fn remove(&self, path: &str) -> io::Result<()> {
++    pub fn remove(&self, path: &str) -> io::Result<()> {
+         // Try file first, then directory.
+         // TODO: removes a file or an empty directory alike; POSIX unlink
+         // refuses a directory with EISDIR and rmdir a file with ENOTDIR,
+@@ -440,13 +477,13 @@ impl DirBackend {
+             .or_else(|_| self.0.remove_dir(path))
+     }
+ 
+-    fn truncate(&self, path: &str, len: u64) -> io::Result<()> {
++    pub fn truncate(&self, path: &str, len: u64) -> io::Result<()> {
+         self.0
+             .open_with(path, OpenOptions::new().write(true))?
+             .set_len(len)
+     }
+ 
+-    fn list(&self, path: &str) -> io::Result<Vec<DirEntry>> {
++    pub fn list(&self, path: &str) -> io::Result<Vec<DirEntry>> {
+         let path = if path.is_empty() { "." } else { path };
+         // TODO: an entry that cannot be read is skipped and a non-UTF-8
+         // name is decoded lossily, neither reported to the guest.
+@@ -469,7 +506,39 @@ impl DirBackend {
          Ok(entries)
      }
  
-+    fn list_page(&self, path: &str, after: &str, limit: usize) -> io::Result<Vec<DirEntry>> {
+-    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
++    pub fn list_page(&self, path: &str, after: &str, limit: usize) -> io::Result<Vec<DirEntry>> {
 +        use std::collections::BTreeMap;
 +        let mut page = BTreeMap::new();
 +        for entry in self.0.read_dir(beneath(path))? {
 +            let entry = entry?;
-+            let name = entry.file_name().into_string()
++            let name = entry
++                .file_name()
++                .into_string()
 +                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
 +            if name.as_str() <= after {
 +                continue;
@@ -113,10 +190,13 @@ index 273ecb2..363b991 100644
 +                page.pop_last();
 +            }
 +        }
-+        Ok(page.into_iter().map(|(name, is_dir)| DirEntry::new(name, is_dir)).collect())
++        Ok(page
++            .into_iter()
++            .map(|(name, is_dir)| DirEntry::new(name, is_dir))
++            .collect())
 +    }
 +
-+    fn sync(&self, path: &str, data_only: bool) -> io::Result<()> {
++    pub fn sync(&self, path: &str, data_only: bool) -> io::Result<()> {
 +        let file = self.0.open(beneath(path))?;
 +        if data_only && !file.metadata()?.is_dir() {
 +            file.sync_data()
@@ -125,23 +205,79 @@ index 273ecb2..363b991 100644
 +        }
 +    }
 +
-     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
++    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
          self.0.rename(from, &self.0, to)
      }
-@@ -435,6 +491,12 @@ impl FsBackend for Guarded<'_> {
-     fn list(&self, path: &str) -> io::Result<Vec<DirEntry>> {
-         self.ask(|b| b.list(path))
+ 
+@@ -491,7 +560,7 @@ impl DirBackend {
+         self.0.hard_link(src, &self.0, dst)
      }
-+    fn list_page(&self, path: &str, after: &str, limit: usize) -> io::Result<Vec<DirEntry>> {
-+        self.ask(|b| b.list_page(path, after, limit))
-+    }
-+    fn sync(&self, path: &str, data_only: bool) -> io::Result<()> {
-+        self.ask(|b| b.sync(path, data_only))
-+    }
-     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-         self.ask(|b| b.rename(from, to))
+ 
+-    fn chmod(&self, path: &str, mode: u32) -> io::Result<()> {
++    pub fn chmod(&self, path: &str, mode: u32) -> io::Result<()> {
+         #[cfg(unix)]
+         {
+             use cap_std::fs::PermissionsExt;
+@@ -507,7 +576,7 @@ impl DirBackend {
+         }
      }
-@@ -519,6 +581,8 @@ pub(crate) fn register(
+ 
+-    fn set_times(
++    pub fn set_times(
+         &self,
+         path: &str,
+         accessed: Option<SystemTime>,
+@@ -567,6 +636,8 @@ impl FsBackend for AsyncDirBackend {
+     directory_operation!(remove(path) => ());
+     directory_operation!(truncate(path), len: u64 => ());
+     directory_operation!(list(path) => Vec<DirEntry>);
++    directory_operation!(list_page(path, after), limit: usize => Vec<DirEntry>);
++    directory_operation!(sync(path), data_only: bool => ());
+     directory_operation!(rename(from, to) => ());
+     directory_operation!(symlink(link, target) => ());
+     directory_operation!(read_link(path) => String);
+@@ -619,14 +690,12 @@ fn open_backend(mount: &Mount) -> crate::Result<Backend> {
+             immediate: backend.clone(),
+         });
+     }
+-    let d = Dir::open_ambient_dir(&mount.host_path, ambient_authority()).map_err(|source| {
+-        crate::Error::Mount {
+-            host_path: mount.host_path.clone(),
+-            guest_path: mount.guest_path.clone(),
+-            source,
+-        }
++    let directory = DirBackend::open(&mount.host_path).map_err(|source| crate::Error::Mount {
++        host_path: mount.host_path.clone(),
++        guest_path: mount.guest_path.clone(),
++        source,
+     })?;
+-    let directory = Arc::new(DirBackend(d));
++    let directory = Arc::new(directory);
+     Ok(Backend {
+         asynchronous: Arc::new(AsyncDirBackend {
+             directory: directory.clone(),
+@@ -723,6 +792,12 @@ impl Guarded<'_> {
+     async fn list(&self, path: &str) -> io::Result<Vec<DirEntry>> {
+         self.ask(|b| b.list(path)).await
+     }
++    async fn list_page(&self, path: &str, after: &str, limit: usize) -> io::Result<Vec<DirEntry>> {
++        self.ask(|b| b.list_page(path, after, limit)).await
++    }
++    async fn sync(&self, path: &str, data_only: bool) -> io::Result<()> {
++        self.ask(|b| b.sync(path, data_only)).await
++    }
+     async fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+         self.ask(|b| b.rename(from, to)).await
+     }
+@@ -788,6 +863,7 @@ pub(crate) fn register(
+     //   [16]     u8   is_dir
+     //   [17]     u8   is_file
+     //   [18..54] atime, mtime, ctime: each i64 seconds since the epoch, u32 nanoseconds
++    //   [54..62] u32 uid, u32 gid
+     {
+         let mounts = mounts.clone();
+         register_fs!(
+@@ -815,6 +891,8 @@ pub(crate) fn register(
                              buf.extend(secs.to_le_bytes());
                              buf.extend(nanos.to_le_bytes());
                          }
@@ -150,33 +286,48 @@ index 273ecb2..363b991 100644
                          debug_assert_eq!(buf.len(), STAT_LEN);
                          buf
                      }
-@@ -528,6 +592,61 @@ pub(crate) fn register(
-         )?;
+@@ -824,6 +902,80 @@ pub(crate) fn register(
+         );
      }
  
 +    {
 +        let mounts = mounts.clone();
-+        let prof = profile.clone();
-+        target.register_host_function(
++        register_fs!(
++            target,
++            batch,
++            profile,
++            inbox,
++            mounts,
 +            "fs_sync",
 +            move |mount_idx: i32, path: String, data_only: i32| -> hyperlight_host::Result<i32> {
-+                let _profile = prof.host("fs_sync");
 +                if !(0..=1).contains(&data_only) {
 +                    return Ok(-errno::EINVAL);
 +                }
-+                Ok(status(mounts.get(mount_idx).map(|b| b.sync(&path, data_only != 0))))
++                Ok(status(
++                    mounts
++                        .get(mount_idx)
++                        .map(|b| async move { b.sync(&path, data_only != 0).await }),
++                )
++                .await)
 +            },
-+        )?;
++        );
 +    }
++
 +    {
 +        let mounts = mounts.clone();
-+        let prof = profile.clone();
-+        target.register_host_function(
++        register_fs!(
++            target,
++            batch,
++            profile,
++            inbox,
++            mounts,
 +            "fs_list_page",
-+            move |mount_idx: i32, path: String, after: String, limit: u64|
++            move |mount_idx: i32,
++                  path: String,
++                  after: String,
++                  limit: u64|
 +                  -> hyperlight_host::Result<Vec<u8>> {
-+                let _profile = prof.host("fs_list_page");
-+                let count = (limit.min(128)) as usize;
++                let count = limit.min(128) as usize;
 +                if count == 0 {
 +                    return Ok(status_vec(errno::EINVAL));
 +                }
@@ -184,18 +335,22 @@ index 273ecb2..363b991 100644
 +                    Ok(b) => b,
 +                    Err(code) => return Ok(status_vec(code)),
 +                };
-+                let page = match backend.list_page(&path, &after, count) {
++                let page = match backend.list_page(&path, &after, count).await {
 +                    Ok(page) => page,
 +                    Err(e) => return Ok(errno_vec(e)),
 +                };
 +                if page.len() > count {
 +                    return Ok(status_vec(errno::EIO));
 +                }
-+                let mut buf = vec![0; 8];
++                let mut buf = vec![0; LIST_HDR];
 +                let mut previous = after.as_str();
 +                for entry in &page {
-+                    if entry.name.as_str() <= previous || entry.name.len() > NAME_MAX
-+                        || entry.name.contains(['/', '\0']) || entry.name == "." || entry.name == ".." {
++                    if entry.name.as_str() <= previous
++                        || entry.name.len() > NAME_MAX
++                        || entry.name.contains(['/', '\0'])
++                        || entry.name == "."
++                        || entry.name == ".."
++                    {
 +                        return Ok(status_vec(errno::EIO));
 +                    }
 +                    buf.push(entry.is_dir as u8);
@@ -206,13 +361,13 @@ index 273ecb2..363b991 100644
 +                buf[4..8].copy_from_slice(&(page.len() as u32).to_le_bytes());
 +                Ok(buf)
 +            },
-+        )?;
++        );
 +    }
 +
      // ── fs_read_bytes ───────────────────────────────────────────
      //
      // Returns Vec<u8>:
-@@ -848,7 +967,7 @@ pub(crate) fn register(
+@@ -1200,7 +1352,7 @@ pub(crate) fn register(
  // ── Helpers ──────────────────────────────────────────────────────────
  
  /// The length of a successful `fs_stat` reply.
@@ -222,15 +377,29 @@ index 273ecb2..363b991 100644
  /// A guest path as cap-std takes it: the empty path the mount root goes
  /// by is `.` to cap-std.
 diff --git a/src/lib.rs b/src/lib.rs
-index 5fcf088..51e9205 100644
+index e294b45..4afb4e9 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -47,7 +47,7 @@ pub mod net_policy;
- mod profile;
+@@ -61,7 +61,7 @@ mod profile;
+ mod timer;
  
  pub use cgroup::{CONTAINER_SCRATCH_HEADROOM_MB, cgroup_memory_limit_mb, scratch_mb_within};
--pub use hostfs::{DirEntry, FileStat, FsBackend, S_IFDIR, S_IFMT, S_IFREG};
-+pub use hostfs::{DirBackend, DirEntry, FileStat, FsBackend, S_IFDIR, S_IFMT, S_IFREG};
+-pub use hostfs::{DirEntry, FileStat, FsBackend, FsFuture, S_IFDIR, S_IFMT, S_IFREG};
++pub use hostfs::{DirBackend, DirEntry, FileStat, FsBackend, FsFuture, S_IFDIR, S_IFMT, S_IFREG};
  pub use net_policy::{
      AllowList, BlockList, Destination, Filter, ListenPorts, NetworkFilter, NetworkPolicy,
      ResolveError,
+@@ -2284,8 +2284,11 @@ fn fstab_entries(mounts: &[Mount]) -> Result<String> {
+         // opts: a host directory answers every call at once, so the guest
+         // makes its calls for the mount without parking the calling thread
+         // (hostfs_call_int() in the kernel says what parking would risk).
+-        // A backend may take its time: its mount's calls park.
+-        let opts = if m.backend.is_none() { "immediate" } else { "" };
++        let opts = if m.backend.as_ref().is_none_or(|b| b.immediate()) {
++            "immediate"
++        } else {
++            ""
++        };
+         // Without trailing slashes, as the kernel keeps a mount point:
+         // one with them would not match its own mount on a restore.
+         let path = match m.guest_path.trim_end_matches('/') {

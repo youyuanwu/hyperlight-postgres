@@ -50,7 +50,7 @@ class StorageTests(unittest.TestCase):
             root = Path(temporary)
             for name in pins:
                 for change in ("version", "missing", "duplicate"):
-                    entries = [(key, "0.20.0" if key == name and change == "version" else value)
+                    entries = [(key, "0.0.0" if key == name and change == "version" else value)
                                for key, value in pins.items()
                                if key != name or change != "missing"]
                     if change == "duplicate":

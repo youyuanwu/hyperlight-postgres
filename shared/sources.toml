@@ -1,13 +1,13 @@
 [hyperlight-unikraft]
 url = "https://github.com/hyperlight-dev/hyperlight-unikraft.git"
-commit = "155d333bad549377e8026a596ce89c0d4cd8e9ef"
+commit = "84477315159eee670e576ed40a028ea9bf7b9253"
 license = "Apache-2.0; LICENSE"
 
 [hyperlight-unikraft.submodules]
-"kernel/unikraft" = "3b7cba8816c02a497e7b5aa9c901655784a01000"
+"kernel/unikraft" = "3d197bbaca5d28d85aaa9398b1a5bb52e3d49a13"
 "kernel/app-elfloader" = "bc7d759bdd9a96165674c63177017e64f34b5096"
 "kernel/libs/libelf" = "c03d4ceb22a2b9e9799238f9c277a14284d313ad"
 
 [hyperlight-unikraft.dependencies]
-hyperlight-host = "0.19.0"
-hyperlight-common = "0.19.0"
+hyperlight-host = "0.20.0"
+hyperlight-common = "0.20.0"

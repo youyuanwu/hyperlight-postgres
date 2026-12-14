@@ -85,6 +85,10 @@ local PG versions. Runtime patch stamps and an exclusive command lock live in
 the shared kernel configuration and embedded kernel.
 All versions use the shared runtime pins; a mismatched checkout fails without
 replacing or resetting the checkout.
+After a runtime pin change, stop running builds and move the old
+`shared/target/sources/hyperlight-unikraft/` checkout aside before `make fetch`.
+Keep any local changes there. Rebuild and repackage the runtime profiles;
+do not reinitialize existing databases.
 
 PostgreSQL sources, builds, logs, credentials, and databases stay isolated under
 `pg<major>/target/postgres-experiment/`. Persistent PGDATA lives under
@@ -136,7 +140,7 @@ The root [Cargo workspace](Cargo.toml) contains the shared
 `storage-host` binary, without copying an example into the upstream checkout.
 There are no per-PostgreSQL Cargo packages.
 Dependencies are declared in the workspace and inherited by the storage-host package.
-The root [rust-toolchain.toml](rust-toolchain.toml) pins Rust 1.99.1 with Clippy
+The root [rust-toolchain.toml](rust-toolchain.toml) pins Rust 1.100.1 with Clippy
 and rustfmt, matching the fetched upstream toolchain. Rustup selects this pin
 for workspace commands; system-packaged Cargo/rustc do not enforce toolchain files.
 
@@ -146,6 +150,9 @@ manifest and lockfile for the CLI and upstream hostfs tests. The committed root
 [Cargo.lock](Cargo.lock) preserves the upstream dependency versions; both
 lockfiles are checked against the Hyperlight dependency pins in
 [shared/sources.toml](shared/sources.toml).
+The storage host awaits guest completion on a current-thread Tokio runtime.
+Its audited directory mounts answer inline, as described in the
+[hostfs patch notes](shared/patches/hyperlight-unikraft/README.md).
 
 Use the existing Make entry point to prepare sources and the embedded guest
 kernel before compiling:

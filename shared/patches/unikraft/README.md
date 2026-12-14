@@ -1,25 +1,11 @@
 # Unikraft compatibility patches
 
-Base: `3b7cba8816c02a497e7b5aa9c901655784a01000`, from the pinned
+Base: `3d197bbaca5d28d85aaa9398b1a5bb52e3d49a13`, from the pinned
 Hyperlight-Unikraft submodule. Apply in [series](series) order.
 
-## 0001: wake waits for caught signals
-
-Locally authored for this experiment; not copied from BSDkrun and not submitted
-upstream. The affected source retains its BSD-3-Clause notices.
-
-The interruption helper wakes blocking I/O for caught, unmasked signals,
-allowing a `SIGUSR1` handler to run in a pipe-reading child.
-A process-directed signal selects one eligible thread;
-thread-directed signals interrupt only that thread. Masked/ignored signals
-are not forced out of their waits, and a vfork parent is not resumed while
-the child borrows its stack.
-
-Validation: `signals` (process and pthread handler delivery during
-blocking reads, fatal signal wait status), `blocked-signals` (mask inheritance,
-signalfd, and no forced handler delivery), plus the entire native/KVM process suite.
-`SA_RESTART` remains unsupported by the base kernel; this patch does not
-implement it. The test retries `EINTR` explicitly.
+The former 0001 patch is no longer needed: the pinned kernel interrupts
+blocking reads for caught signals and handles per-thread waiters. The
+`signals` and `blocked-signals` probes cover delivery and masking.
 
 ## 0002: record RAMFS single-user ownership
 

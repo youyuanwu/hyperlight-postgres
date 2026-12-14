@@ -1,8 +1,17 @@
 diff --git a/lib/hostfs/hostfs_vfsops.c b/lib/hostfs/hostfs_vfsops.c
-index 6c49a96..b87b651 100644
+index 521c454..270eafd 100644
 --- a/lib/hostfs/hostfs_vfsops.c
 +++ b/lib/hostfs/hostfs_vfsops.c
-@@ -84,6 +84,7 @@ static int hostfs_mount(struct mount *mp, const char *dev,
+@@ -101,7 +101,7 @@ void hostfs_io_release(__u8 **data)
+ {
+ 	if (!*data)
+ 		return;
+-	hostfs_buffer_put(__containerof(*data, struct hostfs_buffer, data));
++	hostfs_buffer_put(__containerof(*data, struct hostfs_buffer, data[0]));
+ 	*data = NULL;
+ }
+ 
+@@ -191,6 +191,7 @@ static int hostfs_mount(struct mount *mp, const char *dev,
  	mp->m_root->d_vnode->v_data = root;
  	mp->m_root->d_vnode->v_type = VDIR;
  	mp->m_root->d_vnode->v_mode = S_IFDIR | 0755;
@@ -10,7 +19,7 @@ index 6c49a96..b87b651 100644
  
  	return 0;
  }
-@@ -103,7 +104,10 @@ static int hostfs_unmount(struct mount *mp, int flags)
+@@ -210,7 +211,10 @@ static int hostfs_unmount(struct mount *mp, int flags)
  	return 0;
  }
  
@@ -23,28 +32,32 @@ index 6c49a96..b87b651 100644
  #define hostfs_statfs  ((vfsop_statfs_t)vfscore_nullop)
  
 diff --git a/lib/hostfs/hostfs_vnops.c b/lib/hostfs/hostfs_vnops.c
-index 90d470d..5b87448 100644
+index e01c1ce..ffa071a 100644
 --- a/lib/hostfs/hostfs_vnops.c
 +++ b/lib/hostfs/hostfs_vnops.c
-@@ -81,7 +81,7 @@ static __u64 le_get(const __u8 *b, unsigned int n)
-  * seconds and 4 of nanoseconds.
+@@ -126,10 +126,10 @@ static int hostfs_call_vecbytes(const struct hostfs_node *np, const char *name,
+ 
+ /* A successful fs_stat reply: status, size, mode, is_dir, is_file, then
+  * the access, modification and status change times, each as 8 bytes of
+- * seconds and 4 of nanoseconds.
++ * seconds and 4 of nanoseconds, then 4 bytes each of uid and gid.
   */
  #define HOST_STAT_TIMES 18
 -#define HOST_STAT_LEN (HOST_STAT_TIMES + 3 * 12)
 +#define HOST_STAT_LEN (HOST_STAT_TIMES + 3 * 12 + 8)
  
  /*
-  * Call fs_stat(mount_idx, path) and decode the packed result.
-@@ -92,7 +92,7 @@ static __u64 le_get(const __u8 *b, unsigned int n)
-  */
- static int host_stat(int mount_idx, const char *path, uint64_t *size,
+  * Call fs_stat(np's mount, path) and decode the packed result.
+@@ -141,7 +141,7 @@ static int hostfs_call_vecbytes(const struct hostfs_node *np, const char *name,
+ static int host_stat(const struct hostfs_node *np, const char *path,
+ 		     uint64_t *size,
  		     uint32_t *mode, int *is_dir, int *is_file,
 -		     struct timespec *times)
 +		     struct timespec *times, uint32_t *owner)
  {
  	struct hl_param p[2];
  	__u8 buf[HOST_STAT_LEN];
-@@ -132,6 +132,10 @@ static int host_stat(int mount_idx, const char *path, uint64_t *size,
+@@ -182,6 +182,10 @@ static int host_stat(const struct hostfs_node *np, const char *path,
  		times[i].tv_sec = (time_t)le_get(t, 8);
  		times[i].tv_nsec = (long)le_get(t + 8, 4);
  	}
@@ -55,16 +68,16 @@ index 90d470d..5b87448 100644
  
  	return 0;
  }
-@@ -158,7 +162,7 @@ hostfs_lookup(struct vnode *dvp, const char *name, struct vnode **vpp)
+@@ -208,7 +212,7 @@ hostfs_lookup(struct vnode *dvp, const char *name, struct vnode **vpp)
  		return err;
  
- 	err = host_stat(dnp->hf_mount_idx, path, &size, &mode,
+ 	err = host_stat(dnp, path, &size, &mode,
 -			&is_dir, &is_file, NULL);
 +			&is_dir, &is_file, NULL, NULL);
  	if (err)
  		return err;
  
-@@ -182,9 +186,10 @@ hostfs_lookup(struct vnode *dvp, const char *name, struct vnode **vpp)
+@@ -232,9 +236,10 @@ hostfs_lookup(struct vnode *dvp, const char *name, struct vnode **vpp)
  			free(np);
  		else
  			vp->v_data = np;
@@ -76,7 +89,7 @@ index 90d470d..5b87448 100644
  		return 0;
  	}
  	if (!vp) {
-@@ -193,6 +198,7 @@ hostfs_lookup(struct vnode *dvp, const char *name, struct vnode **vpp)
+@@ -243,6 +248,7 @@ hostfs_lookup(struct vnode *dvp, const char *name, struct vnode **vpp)
  	}
  
  	vp->v_data = np;
@@ -84,28 +97,36 @@ index 90d470d..5b87448 100644
  	vp->v_type = np->hf_type;
  	vp->v_mode = mode;
  	vp->v_size = size;
-@@ -204,7 +210,7 @@ hostfs_lookup(struct vnode *dvp, const char *name, struct vnode **vpp)
+@@ -253,8 +259,20 @@ hostfs_lookup(struct vnode *dvp, const char *name, struct vnode **vpp)
+ 
  /* ── create ───────────────────────────────────────────────────────── */
  
++static int hostfs_set_mode(struct hostfs_node *np, struct hl_param *p, mode_t mode)
++{
++	__s32 ret;
++
++	p[2].type = HL_PV_HLINT;
++	p[2].i32_val = mode;
++	int rc = hostfs_call_int(np, "fs_chmod", p, 3, &ret);
++	if (rc < 0)
++		return -rc;
++	return ret < 0 ? -ret : 0;
++}
++
  static int
 -hostfs_create(struct vnode *dvp, const char *name, mode_t mode __unused)
 +hostfs_create(struct vnode *dvp, const char *name, mode_t mode)
  {
  	struct hostfs_node *dnp = dvp->v_data;
  	char path[1024];
-@@ -240,9 +246,38 @@ hostfs_create(struct vnode *dvp, const char *name, mode_t mode __unused)
- 	if (hl_hcall_int("fs_write_bytes", p, 5, &ret) < 0)
- 		return EIO;
+@@ -291,7 +309,32 @@ hostfs_create(struct vnode *dvp, const char *name, mode_t mode __unused)
+ 	if (rc < 0)
+ 		return -rc;
  
-+	if (ret < 0)
-+		return -ret;
-+	p[2].type = HL_PV_HLINT;
-+	p[2].i32_val = mode;
-+	if (hl_hcall_int("fs_chmod", p, 3, &ret) < 0)
-+		return EIO;
- 	return ret < 0 ? -ret : 0;
- }
- 
+-	return ret < 0 ? -ret : 0;
++	return ret < 0 ? -ret : hostfs_set_mode(dnp, p, mode);
++}
++
 +static int host_sync(struct hostfs_node *np)
 +{
 +	struct hl_param p[3];
@@ -120,19 +141,19 @@ index 90d470d..5b87448 100644
 +	p[1].str.len = strlen(np->hf_path);
 +	p[2].type = HL_PV_HLINT;
 +	p[2].i32_val = 0;
-+	if (hl_hcall_int("fs_sync", p, 3, &ret) < 0)
-+		return EIO;
++	int rc = hostfs_call_int(np, "fs_sync", p, 3, &ret);
++	if (rc < 0)
++		return -rc;
 +	return ret < 0 ? -ret : ret ? EIO : 0;
 +}
 +
 +static int hostfs_fsync(struct vnode *vp, struct vfscore_file *fp __unused)
 +{
 +	return host_sync(vp->v_data);
-+}
- /* ── read ─────────────────────────────────────────────────────────── */
+ }
  
- static int
-@@ -394,90 +429,112 @@ hostfs_write(struct vnode *vp, struct uio *uio, int ioflag)
+ /* ── read ─────────────────────────────────────────────────────────── */
+@@ -447,91 +490,115 @@ hostfs_write(struct vnode *vp, struct uio *uio, int ioflag)
  	/* Update vnode size. */
  	if (uio->uio_offset > vp->v_size)
  		vp->v_size = uio->uio_offset;
@@ -160,12 +181,12 @@ index 90d470d..5b87448 100644
  {
 -	struct hostfs_node *np = vp->v_data;
 -	struct hl_param p[2];
--	__u8 *buf = hostfs_io.rbuf;
 -	__sz len;
 +	struct vnode *vp = fp->f_dentry->d_vnode;
  
 -	if (hostfs_stale(np))
 -		return ESTALE;
+-	HOSTFS_IO_BUFFER(buf);
 +	if (vp->v_type == VDIR) {
 +		fp->f_data = calloc(1, sizeof(struct hostfs_page) + hostfs_io.result_max);
 +		if (!fp->f_data)
@@ -186,9 +207,10 @@ index 90d470d..5b87448 100644
 +	return 0;
 +}
  
--	if (hl_hcall_vecbytes("fs_list", p, 2, buf, hostfs_io.result_max,
--			      &len) < 0)
--		return EIO;
+-	int rc = hostfs_call_vecbytes(np, "fs_list", p, 2, buf, hostfs_io.result_max,
+-				    &len);
+-	if (rc < 0)
+-		return -rc;
 +static int hostfs_readdir(struct vnode *vp, struct vfscore_file *fp, struct dirent64 *dir)
 +{
 +	struct hostfs_node *np = vp->v_data;
@@ -277,8 +299,11 @@ index 90d470d..5b87448 100644
 +		p[3].u64_val = MIN((size_t)128, (hostfs_io.result_max - 8) / 258);
 +		if (!p[3].u64_val)
 +			return EOVERFLOW;
-+		if (hl_hcall_vecbytes("fs_list_page", p, 4, page->bytes,
-+				      hostfs_io.result_max, &len) < 0 || len < 4)
++		int rc = hostfs_call_vecbytes(np, "fs_list_page", p, 4, page->bytes,
++					      hostfs_io.result_max, &len);
++		if (rc < 0)
++			return -rc;
++		if (len < 4)
 +			return EIO;
 +		status = (__s32)le_get(page->bytes, 4);
 +		if (status < 0)
@@ -315,7 +340,7 @@ index 90d470d..5b87448 100644
  }
  
  /* ── getattr ──────────────────────────────────────────────────────── */
-@@ -490,13 +547,14 @@ hostfs_getattr(struct vnode *vp, struct vattr *attr)
+@@ -544,13 +611,14 @@ hostfs_getattr(struct vnode *vp, struct vattr *attr)
  	uint32_t mode = 0;
  	int is_dir = 0, is_file = 0;
  	struct timespec times[3];
@@ -325,13 +350,13 @@ index 90d470d..5b87448 100644
  	if (hostfs_stale(np))
  		return ESTALE;
  
- 	err = host_stat(np->hf_mount_idx, np->hf_path, &size, &mode,
+ 	err = host_stat(np, np->hf_path, &size, &mode,
 -			&is_dir, &is_file, times);
 +			&is_dir, &is_file, times, owner);
  	if (err)
  		return err;
  
-@@ -508,6 +566,8 @@ hostfs_getattr(struct vnode *vp, struct vattr *attr)
+@@ -562,6 +630,8 @@ hostfs_getattr(struct vnode *vp, struct vattr *attr)
  	attr->va_atime = times[0];
  	attr->va_mtime = times[1];
  	attr->va_ctime = times[2];
@@ -340,7 +365,33 @@ index 90d470d..5b87448 100644
  
  	vp->v_size = size;
  	vp->v_mode = mode;
-@@ -580,12 +640,12 @@ hostfs_setattr(struct vnode *vp, struct vattr *attr)
+@@ -581,22 +651,15 @@ hostfs_setattr(struct vnode *vp, struct vattr *attr)
+ 
+ 	if (attr->va_mask & AT_MODE) {
+ 		struct hl_param p[3];
+-		__s32 ret;
+ 
+ 		p[0].type = HL_PV_HLINT;
+ 		p[0].i32_val = np->hf_mount_idx;
+ 		p[1].type = HL_PV_HLSTRING;
+ 		p[1].str.ptr = np->hf_path;
+ 		p[1].str.len = strlen(np->hf_path);
+-		p[2].type = HL_PV_HLINT;
+-		p[2].i32_val = (int)attr->va_mode;
+-
+-		int rc = hostfs_call_int(np, "fs_chmod", p, 3, &ret);
+-		if (rc < 0)
+-			return -rc;
+-
+-		if (ret < 0)
+-			return -ret;
++		int err = hostfs_set_mode(np, p, attr->va_mode);
++		if (err)
++			return err;
+ 
+ 		vp->v_mode = attr->va_mode;
+ 	}
+@@ -636,12 +699,12 @@ hostfs_setattr(struct vnode *vp, struct vattr *attr)
  /* ── mkdir ────────────────────────────────────────────────────────── */
  
  static int
@@ -355,20 +406,16 @@ index 90d470d..5b87448 100644
  	__s32 ret;
  
  	if (hostfs_stale(dnp))
-@@ -604,6 +664,12 @@ hostfs_mkdir(struct vnode *dvp, const char *name, mode_t mode __unused)
- 	if (hl_hcall_int("fs_mkdir", p, 2, &ret) < 0)
- 		return EIO;
+@@ -661,7 +724,7 @@ hostfs_mkdir(struct vnode *dvp, const char *name, mode_t mode __unused)
+ 	if (rc < 0)
+ 		return -rc;
  
-+	if (ret < 0)
-+		return -ret;
-+	p[2].type = HL_PV_HLINT;
-+	p[2].i32_val = mode;
-+	if (hl_hcall_int("fs_chmod", p, 3, &ret) < 0)
-+		return EIO;
- 	return ret < 0 ? -ret : 0;
+-	return ret < 0 ? -ret : 0;
++	return ret < 0 ? -ret : hostfs_set_mode(dnp, p, mode);
  }
  
-@@ -862,11 +928,8 @@ hostfs_inactive(struct vnode *vp)
+ /* ── remove ───────────────────────────────────────────────────────── */
+@@ -925,11 +988,8 @@ hostfs_inactive(struct vnode *vp)
  
  /* ── Stubs ────────────────────────────────────────────────────────── */
  

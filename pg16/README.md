@@ -394,8 +394,8 @@ Physical allocation/inode overhead is not the logical-file budget metric.
 
 ## Limits
 
-- One cooperative vCPU and one address space; ordinary `fork` and `SA_RESTART`
-  are unsupported. Exec children must be PIE. Native execution of the
+- One cooperative vCPU and one address space; ordinary `fork` is
+  unsupported. Exec children must be PIE. Native execution of the
   guest-specific PostgreSQL binary is not supported.
 - Hostfs is path-based, not a complete OS file-description protocol. Tested
   renames close/reopen files; unlinked-open/renamed-open descriptors, arbitrary

@@ -1,4 +1,6 @@
-use hyperlight_unikraft::{DirBackend, DirEntry, FileStat, FsBackend, Mount, SandboxBuilder};
+use hyperlight_unikraft::{
+    DirBackend, DirEntry, FileStat, FsBackend, FsFuture, Mount, SandboxBuilder,
+};
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -133,48 +135,61 @@ impl Storage {
     }
 }
 
+// Keep directory I/O, quota accounting and the audit record in one inline
+// operation, just like the runtime's immediate host-directory mounts.
+macro_rules! inline_op {
+    ($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty $(=> $field:tt)?) => {
+        fn $name<'a>(&'a self, $($arg: $ty),*) -> FsFuture<'a, $ret> {
+            Box::pin(std::future::ready(self$(.$field)?.$name($($arg),*)))
+        }
+    };
+}
+
+impl FsBackend for Storage {
+    fn immediate(&self) -> bool {
+        true
+    }
+
+    inline_op!(stat(path: &str) -> FileStat => directory);
+    inline_op!(read(path: &str, offset: u64, buf: &mut [u8]) -> usize => directory);
+    inline_op!(write(path: &str, offset: Option<u64>, data: &[u8]) -> ());
+    inline_op!(create_dir(path: &str) -> ());
+    inline_op!(remove(path: &str) -> ());
+    inline_op!(truncate(path: &str, len: u64) -> ());
+    inline_op!(list(path: &str) -> Vec<DirEntry> => directory);
+    inline_op!(list_page(path: &str, after: &str, limit: usize) -> Vec<DirEntry>);
+    inline_op!(rename(from: &str, to: &str) -> ());
+    inline_op!(chmod(path: &str, mode: u32) -> ());
+    inline_op!(set_times(path: &str, accessed: Option<SystemTime>, modified: Option<SystemTime>) -> () => directory);
+    inline_op!(sync(path: &str, data_only: bool) -> ());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     struct NoSync(DirBackend);
     impl FsBackend for NoSync {
-        fn stat(&self, p: &str) -> io::Result<FileStat> {
-            self.0.stat(p)
-        }
-        fn read(&self, p: &str, o: u64, b: &mut [u8]) -> io::Result<usize> {
-            self.0.read(p, o, b)
-        }
-        fn write(&self, p: &str, o: Option<u64>, b: &[u8]) -> io::Result<()> {
-            self.0.write(p, o, b)
-        }
-        fn create_dir(&self, p: &str) -> io::Result<()> {
-            self.0.create_dir(p)
-        }
-        fn remove(&self, p: &str) -> io::Result<()> {
-            self.0.remove(p)
-        }
-        fn truncate(&self, p: &str, s: u64) -> io::Result<()> {
-            self.0.truncate(p, s)
-        }
-        fn list(&self, p: &str) -> io::Result<Vec<DirEntry>> {
-            self.0.list(p)
-        }
-        fn rename(&self, p: &str, q: &str) -> io::Result<()> {
-            self.0.rename(p, q)
-        }
+        inline_op!(stat(p: &str) -> FileStat => 0);
+        inline_op!(read(p: &str, o: u64, b: &mut [u8]) -> usize => 0);
+        inline_op!(write(p: &str, o: Option<u64>, b: &[u8]) -> () => 0);
+        inline_op!(create_dir(p: &str) -> () => 0);
+        inline_op!(remove(p: &str) -> () => 0);
+        inline_op!(truncate(p: &str, s: u64) -> () => 0);
+        inline_op!(list(p: &str) -> Vec<DirEntry> => 0);
+        inline_op!(rename(p: &str, q: &str) -> () => 0);
     }
 
-    #[test]
-    fn absent_sync_and_pagination_fail_explicitly() {
+    #[tokio::test]
+    async fn absent_sync_and_pagination_fail_explicitly() {
         let root = tempfile::tempdir().unwrap();
         let backend = NoSync(DirBackend::open(root.path()).unwrap());
         assert_eq!(
-            backend.sync("", false).unwrap_err().kind(),
+            backend.sync("", false).await.unwrap_err().kind(),
             io::ErrorKind::Unsupported
         );
         assert_eq!(
-            backend.list_page("", "", 128).unwrap_err().kind(),
+            backend.list_page("", "", 128).await.unwrap_err().kind(),
             io::ErrorKind::Unsupported
         );
     }
@@ -206,6 +221,7 @@ mod tests {
         let mut count = 0;
         loop {
             let page = directory.list_page("", &after, 128).unwrap();
+            assert!(page.len() <= 128);
             if page.is_empty() {
                 break;
             }
@@ -342,13 +358,7 @@ impl Storage {
     }
 }
 
-impl FsBackend for Storage {
-    fn stat(&self, path: &str) -> io::Result<FileStat> {
-        self.directory.stat(path)
-    }
-    fn read(&self, path: &str, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
-        self.directory.read(path, offset, buf)
-    }
+impl Storage {
     fn write(&self, path: &str, offset: Option<u64>, data: &[u8]) -> io::Result<()> {
         if let Err(error) = self.inject("write", path) {
             return self.record("write", path, Err(error));
@@ -392,9 +402,6 @@ impl FsBackend for Storage {
             self.change(path, len, || self.directory.truncate(path, len)),
         )
     }
-    fn list(&self, path: &str) -> io::Result<Vec<DirEntry>> {
-        self.directory.list(path)
-    }
     fn list_page(&self, path: &str, after: &str, limit: usize) -> io::Result<Vec<DirEntry>> {
         self.record(
             "list_page",
@@ -418,14 +425,6 @@ impl FsBackend for Storage {
     }
     fn chmod(&self, path: &str, mode: u32) -> io::Result<()> {
         self.record("chmod", path, self.directory.chmod(path, mode))
-    }
-    fn set_times(
-        &self,
-        path: &str,
-        accessed: Option<SystemTime>,
-        modified: Option<SystemTime>,
-    ) -> io::Result<()> {
-        self.directory.set_times(path, accessed, modified)
     }
     fn sync(&self, path: &str, data_only: bool) -> io::Result<()> {
         let result = if let Err(error) = self.inject("sync", path) {
@@ -457,7 +456,8 @@ fn bytes_in(root: &Path) -> io::Result<u64> {
     Ok(bytes)
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     if !(6..=8).contains(&args.len()) {
         return Err(
@@ -495,7 +495,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .mount(Mount::backend(storage.clone(), "/storage", false))
         .mount(Mount::backend(storage, "/readonly", true))
         .boot()?;
-    let status = guest.join()?;
+    let status = guest.join().await?;
     if status != 0 {
         return Err(format!("guest exited {status}").into());
     }

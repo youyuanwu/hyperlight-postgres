@@ -483,8 +483,8 @@ class ResultTests(unittest.TestCase):
             status = "\n".join(f" {commit} {path}" for path, commit in
                                spec["submodules"].items())
             lock = root / "Cargo.lock"
-            lock.write_text('[[package]]\nname="hyperlight-host"\nversion="0.19.0"\n'
-                            '[[package]]\nname="hyperlight-common"\nversion="0.19.0"\n')
+            lock.write_text("".join(f'[[package]]\nname="{name}"\nversion="{version}"\n'
+                                    for name, version in spec["dependencies"].items()))
 
             def output(args, **kwargs):
                 if args[1] == "rev-parse":
@@ -495,7 +495,7 @@ class ResultTests(unittest.TestCase):
 
             with patch.object(runtime, "UPSTREAM", root), patch.object(runtime, "run", output):
                 self.assertEqual(runtime.verify_upstream(), spec["submodules"])
-                lock.write_text(lock.read_text().replace("0.19.0", "0.20.0"))
+                lock.write_text(lock.read_text().replace(spec["dependencies"]["hyperlight-host"], "0.0.0"))
                 with self.assertRaises(RuntimeError):
                     runtime.verify_upstream()
                 status = status.replace(" ", "+", 1)

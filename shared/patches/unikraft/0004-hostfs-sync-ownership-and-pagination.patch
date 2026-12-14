@@ -1,7 +1,16 @@
 diff --git a/lib/hostfs/hostfs_vfsops.c b/lib/hostfs/hostfs_vfsops.c
-index 521c454..47db1b1 100644
+index 521c454..270eafd 100644
 --- a/lib/hostfs/hostfs_vfsops.c
 +++ b/lib/hostfs/hostfs_vfsops.c
+@@ -101,7 +101,7 @@ void hostfs_io_release(__u8 **data)
+ {
+ 	if (!*data)
+ 		return;
+-	hostfs_buffer_put(__containerof(*data, struct hostfs_buffer, data));
++	hostfs_buffer_put(__containerof(*data, struct hostfs_buffer, data[0]));
+ 	*data = NULL;
+ }
+ 
 @@ -191,6 +191,7 @@ static int hostfs_mount(struct mount *mp, const char *dev,
  	mp->m_root->d_vnode->v_data = root;
  	mp->m_root->d_vnode->v_type = VDIR;
